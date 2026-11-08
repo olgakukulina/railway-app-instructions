@@ -30,6 +30,7 @@ TASK_EXCHANGE = os.getenv("RABBITMQ_TASK_EXCHANGE", "task.exchange")
 STATUS_RK = os.getenv("RABBITMQ_STATUS_RK", "task.status")
 ASSEMBLE_QUEUE = os.getenv("RABBITMQ_ASSEMBLE_QUEUE", "assemble.document.queue")
 LIBREOFFICE = os.getenv("LIBREOFFICE_PATH", "soffice")
+DOCX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 
 def _publish_status(event: dict) -> None:
@@ -87,19 +88,16 @@ def handle_generated(event: dict) -> None:
         docx_path = tmp / "instruction.docx"
         docx_path.write_bytes(docx_bytes)
 
+        # DOCX кладём всегда: gateway отдаёт его по /download?format=docx,
+        # находя рядом с PDF по тому же имени с другим расширением
+        docx_key = build_result_object_key(task_id, "docx")
+        upload_bytes(minio, RESULT_BUCKET, docx_key, docx_bytes, DOCX_CONTENT_TYPE)
+        result_key = docx_key
+
         pdf_path = _convert_docx_to_pdf(docx_path, tmp)
         if pdf_path is not None:
-            result_bytes = pdf_path.read_bytes()
-            result_key = build_result_object_key(task_id, "pdf")
-            content_type = "application/pdf"
-        else:
-            result_bytes = docx_bytes
-            result_key = build_result_object_key(task_id, "docx")
-            content_type = (
-                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-            )
-
-        upload_bytes(minio, RESULT_BUCKET, result_key, result_bytes, content_type)
+            result_key = docx_key.rsplit(".", 1)[0] + ".pdf"
+            upload_bytes(minio, RESULT_BUCKET, result_key, pdf_path.read_bytes(), "application/pdf")
 
     _publish_status(
         base_event("COMPLETED", task_id, resultMinioObjectName=result_key)

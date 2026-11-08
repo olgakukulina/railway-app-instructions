@@ -222,8 +222,8 @@ public class TaskServiceImpl implements TaskService {
 
     @Override
     @Transactional(readOnly = true)
-    public Resource downloadTask(UUID userId, UUID taskId) {
-        log.info("Downloading task result: taskId={}, userId={}", taskId, userId);
+    public Resource downloadTask(UUID userId, UUID taskId, String format) {
+        log.info("Downloading task result: taskId={}, userId={}, format={}", taskId, userId, format);
 
         Task task = taskRepository.findByIdAndUserId(taskId, userId)
                 .orElseThrow(() -> new TaskNotFoundException(taskId, userId));
@@ -236,10 +236,13 @@ public class TaskServiceImpl implements TaskService {
             throw new ResultFileNotFoundException(taskId);
         }
 
+        String objectName = task.getResultMinioObjectName()
+                .replaceFirst("\\.[^./]+$", "." + format);
+
         try {
             InputStream inputStream = minioService.download(
                     BucketType.RESULT_DOCUMENTS,
-                    task.getResultMinioObjectName()
+                    objectName
             );
 
             log.info("Task result downloaded successfully: taskId={}, userId={}", taskId, userId);

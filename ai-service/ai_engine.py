@@ -16,7 +16,11 @@ log = logging.getLogger(__name__)
 DEBUG_NO_LLM = os.getenv("DEBUG_NO_LLM", "false").lower() in ("1", "true", "yes")
 
 MAX_NARRATIVE_CHARS = 3000
-MAX_REFERENCE_CHARS = 800
+MAX_REFERENCE_CHARS = 1600
+REFERENCE_DOCS = 3      # сколько эталонных инструкций подбирать на один техпаспорт
+REFERENCE_CHUNKS = 2    # сколько фрагментов эталонов давать на один подраздел
+PASSPORT_PROFILE_CHARS = 1500
+TITLE_MATCH_MIN = 0.5   # доля общих слов в названиях подразделов, чтобы считать их одним подразделом
 MAX_TABLE_ROWS = 100
 MAX_FACTS_CHARS = 6000
 MAX_OUTPUT_TOKENS = 3000
@@ -204,29 +208,14 @@ SUBSECTION_KEYWORDS = {
     "5.3": {"keys": ["ответствен", "освещен", "содержан"], "tables": [], "requires_data": False},
 }
 
-SECTION6_PROMPT = """Напиши раздел 6 «Дополнительно» инструкции о порядке обслуживания и организации движения на железнодорожном пути необщего пользования.
-
-Раздел должен представлять собой нумерованный список из 6 пунктов (1–6), как в типовой согласованной инструкции:
-
-1. По вопросам, не предусмотренным настоящей инструкцией, работники железнодорожной станции и железнодорожного пути необщего пользования обязаны руководствоваться:
-   - Федеральным Законом Российской Федерации №17-ФЗ от 10.01.2003 «О железнодорожном транспорте в Российской Федерации»;
-   - Транспортным Уставом железных дорог Российской Федерации;
-   - Правилами технической эксплуатации на железных дорогах Российской Федерации, утверждёнными приказом Минтранса России от 21.12.2010 №286;
-   - приложением №8 к ПТЭ — Инструкцией по движению поездов и маневровой работе на железнодорожном транспорте Российской Федерации, утверждённой 04.06.2012 приказом №162 Минтранса России;
-   - приложением №7 к ПТЭ — Инструкцией по сигнализации на железнодорожном транспорте Российской Федерации, утверждённой 04.06.2012 приказом №162 Минтранса России;
-   - инструкциями, указаниями и распоряжениями ОАО «РЖД», МПС, РФ, Дирекции управления движением и другими действующими документами по обеспечению безопасности движения поездов, сохранности вагонного парка и охраны труда.
-
-2. Причастные работники железнодорожной станции, эксплуатационного локомотивного депо и железнодорожного пути необщего пользования обязаны исполнять требования настоящей Инструкции в полном объёме и изучать данную Инструкцию не реже одного раза в год по состоянию на 1 января.
-
-3. На владельца железнодорожного пути необщего пользования возлагается ответственность за подготовку и обучение ответственных работников порядку закрепления и применения норм закрепления подвижного состава на железнодорожных путях необщего пользования, согласно требованиям, отражённым в настоящей Инструкции.
-
-4. Перевод стрелок, закрепление вагонов тормозными башмаками на железнодорожном пути необщего пользования выполняются составителем поездов железнодорожной станции с оплатой по соглашению сторон.
-
+# Раздел 6 одинаков во всех утверждённых инструкциях — собирается по шаблону, без LLM.
+# {company} — « ОАО «…»» или пусто, {station} — « к железнодорожной станции …» или пусто.
+SECTION6_TEMPLATE = """1. По вопросам, не предусмотренным настоящей Инструкцией, работники железнодорожной станции и железнодорожного пути необщего пользования обязаны руководствоваться Федеральным законом Российской Федерации №17-ФЗ от 10.01.2003 «О железнодорожном транспорте в Российской Федерации»; «Уставом железных дорог Российской Федерации»; Правилами технической эксплуатации железных дорог Российской Федерации, утвержденными приказом Минтранса России от 23.06.2022 №250; приложением №2 к Правилам технической эксплуатации железных дорог Российской Федерации — Инструкцией по организации движения поездов и маневровой работы на железнодорожном транспорте Российской Федерации; приложением №1 к Правилам технической эксплуатации железных дорог Российской Федерации — Инструкцией по сигнализации на железнодорожном транспорте Российской Федерации; инструкциями, указаниями и распоряжениями ОАО «РЖД», МПС, РФ, Дирекции управления движением и другими действующими документами по обеспечению безопасности движения поездов, сохранности вагонного парка и охраны труда.
+2. Причастные работники железнодорожной станции, эксплуатационного локомотивного депо и железнодорожного пути необщего пользования{company} обязаны исполнять требования настоящей Инструкции в полном объеме и изучать данную Инструкцию не реже одного раза в год по состоянию на 1 января.
+3. На владельца железнодорожного пути необщего пользования возлагается ответственность за подготовку и обучение ответственных работников порядку закрепления и применения норм закрепления подвижного состава на железнодорожном пути необщего пользования, согласно требованиям, отраженным в настоящей Инструкции.
+4. Перевод стрелок, закрепление вагонов тормозными башмаками на железнодорожном пути необщего пользования{company} выполняются составителем поездов железнодорожной станции с оплатой по соглашению сторон.
 5. Все изменения и дополнения в настоящую Инструкцию вносятся порядком, предусмотренным для разработки и утверждения настоящей Инструкции.
-
-6. С момента ввода в действие настоящей Инструкции требования ранее действовавшей Инструкции о порядке обслуживания и организации движения на железнодорожном пути необщего пользования считать утратившими силу.
-
-Напиши этот раздел официальным техническим языком. Объём — 1400–2000 символов. Не выдумывай названия организаций и номера, не указанные выше. Используй только приведённые нормативные ссылки."""
+6. С момента ввода в действие настоящей Инструкции требования ранее действовавшей Инструкции о порядке обслуживания и организации движения на железнодорожном пути необщего пользования{company}, примыкающем{station}, считать утратившими силу."""
 
 
 class StationInstructionAI:
@@ -251,6 +240,8 @@ class StationInstructionAI:
             collection_name=self.collection_name,
             embedding=self.embeddings
         )
+        # Эталонные инструкции, подобранные под текущий техпаспорт (см. generate_section)
+        self._ref_sources: list[str] | None = None
 
         self.client = OpenAI(
             base_url=api_url,
@@ -259,12 +250,19 @@ class StationInstructionAI:
             max_retries=1,
         )
 
+    @staticmethod
+    def _normalize_spaces(text: str) -> str:
+        """Лишние пробелы убираем, но переносы строк оставляем: из них assembler делает абзацы."""
+        text = re.sub(r'[ \t]+', ' ', text)
+        text = re.sub(r' *\n *', '\n', text)
+        text = re.sub(r'\n{3,}', '\n\n', text)
+        text = re.sub(r' +([.,!?;:])', r'\1', text)
+        return text.strip()
+
     def _clean_text(self, text: str) -> str:
         if not text:
             return ""
-        text = re.sub(r'\s+', ' ', text)
-        text = re.sub(r'\s+([.,!?;:])', r'\1', text)
-        return text.strip()
+        return self._normalize_spaces(text)
 
     def _extract_structured_facts(self, passport_data: dict) -> dict:
         facts = {
@@ -393,17 +391,92 @@ class StationInstructionAI:
             result = result[:MAX_FACTS_CHARS]
         return result
 
-    def _retrieve_references(self, subsection_key: str) -> str:
+    @staticmethod
+    def _metadata_filter(**conditions) -> models.Filter:
+        must = []
+        for key, value in conditions.items():
+            match = models.MatchAny(any=value) if isinstance(value, list) else models.MatchValue(value=value)
+            must.append(models.FieldCondition(key=f"metadata.{key}", match=match))
+        return models.Filter(must=must)
+
+    @staticmethod
+    def _passport_profile(passport_data: dict) -> str:
+        """Текст для подбора похожих эталонов: предприятие, станция и начало описательной части паспорта."""
+        meta = passport_data.get("meta") or {}
+        parts = [str(meta.get("company_name") or ""), str(meta.get("station_name") or "")]
+        for item in passport_data.get("source_narrative") or []:
+            if isinstance(item, dict):
+                parts.append(str(item.get("text") or ""))
+        return "\n".join(p for p in parts if p)[:PASSPORT_PROFILE_CHARS]
+
+    def _select_reference_sources(self, passport_data: dict) -> list[str]:
+        """Эталоны для техпаспорта: инструкции той же станции, затем самые похожие по содержанию."""
+        station = str((passport_data.get("meta") or {}).get("station_name") or "").strip().lower()
         try:
-            docs = self.vector_store.similarity_search(subsection_key, k=1)
-            if not docs:
-                return ""
-            ref = docs[0].page_content.strip()[:MAX_REFERENCE_CHARS]
-            log.info(f"=== [ОТЛАДКА] Референс найден: {len(ref)} символов ===")
-            return ref
+            profiles, _ = self.qdrant.scroll(
+                self.collection_name,
+                scroll_filter=self._metadata_filter(kind="profile"),
+                limit=500,
+                with_payload=True,
+            )
+            sources = [p.payload["metadata"]["source"] for p in profiles]
+            # «Чита» должна найти «ст. Чита-1», но не «Читаглавснаб»
+            station_re = re.compile(rf"(?<![а-яё]){re.escape(station)}(?![а-яё])") if station else None
+            same_station = [s for s in sources if station_re and station_re.search(s.lower())]
+            similar = [
+                d.metadata["source"]
+                for d in self.vector_store.similarity_search(
+                    self._passport_profile(passport_data),
+                    k=REFERENCE_DOCS,
+                    filter=self._metadata_filter(kind="profile"),
+                )
+            ]
         except Exception as e:
-            log.warning(f"Не удалось получить референс для '{subsection_key}': {e}")
+            log.warning(f"Не удалось подобрать эталонные инструкции: {e}")
+            return []
+
+        chosen = list(dict.fromkeys(same_station + similar))[:REFERENCE_DOCS]
+        log.info(f"=== [ОТЛАДКА] Эталоны для станции '{station}': {chosen} ===")
+        return chosen
+
+    @staticmethod
+    def _title_stems(text: str) -> set[str]:
+        return {w[:5] for w in re.findall(r"[а-яё]{4,}", text.lower())}
+
+    def _retrieve_references(self, subsection_num: str, subsection_title: str) -> str:
+        if not self._ref_sources:
             return ""
+        try:
+            section = int(subsection_num.split(".")[0])
+            section_filter = self._metadata_filter(kind="subsection", section=section, source=self._ref_sources)
+            candidates, _ = self.qdrant.scroll(
+                self.collection_name, scroll_filter=section_filter, limit=500, with_payload=True,
+            )
+            # Сначала совпадение названий подразделов: эмбеддинги rubert-tiny2 тут слишком шумные
+            wanted = self._title_stems(subsection_title)
+            best: dict[str, tuple[float, str]] = {}
+            for point in candidates:
+                md = point.payload["metadata"]
+                stems = self._title_stems(md["title"])
+                score = len(wanted & stems) / max(len(wanted | stems), 1)
+                if score >= TITLE_MATCH_MIN and score > best.get(md["source"], (0.0, ""))[0]:
+                    best[md["source"]] = (score, point.payload["page_content"].strip())
+            # Эталоны, где подраздел назван иначе, — смысловым поиском
+            if len(best) < len(self._ref_sources):
+                for d in self.vector_store.similarity_search(
+                    subsection_title, k=REFERENCE_CHUNKS * len(self._ref_sources), filter=section_filter,
+                ):
+                    best.setdefault(d.metadata["source"], (0.0, d.page_content.strip()))
+        except Exception as e:
+            log.warning(f"Не удалось получить референс для '{subsection_num} {subsection_title}': {e}")
+            return ""
+
+        # Эталон той же станции идёт первым
+        ordered = [best[s][1] for s in self._ref_sources if s in best][:REFERENCE_CHUNKS]
+        per_chunk = MAX_REFERENCE_CHARS // max(len(ordered), 1)
+        ref = "\n---\n".join(chunk[:per_chunk] for chunk in ordered)
+        log.info(f"=== [ОТЛАДКА] Референс найден: {len(ref)} символов из {len(ordered)} эталонов ===")
+        return ref
 
     def _dedupe_lines(self, text: str) -> str:
         lines = text.split("\n")
@@ -448,12 +521,13 @@ i – максимальная величина уклона пути в тыс�
 
         hints = SUBSECTION_HINTS.get(subsection_num, [])
         hints_text = "\n".join(f"- {h}" for h in hints)
-        reference = self._retrieve_references(f"{subsection_num} {subsection_title}")
+        reference = self._retrieve_references(subsection_num, subsection_title)
         reference_block = ""
         if reference:
             reference_block = (
-                "\nПРИМЕР СТИЛЯ И СТРУКТУРЫ (факты из этого блока использовать ЗАПРЕЩЕНО,\n"
-                "он нужен только чтобы понять, каким языком и как структурировать текст):\n"
+                "\nПРИМЕР СТИЛЯ И СТРУКТУРЫ из утверждённых инструкций (факты из этого блока использовать ЗАПРЕЩЕНО,\n"
+                "он нужен только чтобы понять, каким языком и как структурировать текст;\n"
+                "многоточия «…» в нём — скрытые данные, их не копируй, а бери значения из ДАННЫХ):\n"
                 f"{reference}\n"
             )
 
@@ -557,59 +631,32 @@ i – максимальная величина уклона пути в тыс�
         text = text.replace('\\cdot', '·')
         text = re.sub(r'\\frac\{([^{}]+)\}\{([^{}]+)\}', r'(\1) / (\2)', text)
 
-        text = re.sub(r'\s+', ' ', text)
-        text = re.sub(r'\s+([.,!?;:])', r'\1', text)
+        return self._normalize_spaces(text)
 
-        return text.strip()
-
-    def _generate_section6(self) -> str:
-        log.info("=== Генерация раздела 6: ДОПОЛНИТЕЛЬНО ===")
-
-        if DEBUG_NO_LLM:
-            return "[ОТЛАДКА] Раздел 6 генерируется без LLM."
-
-        try:
-            response = self.client.chat.completions.create(
-                model=self.model_name,
-                messages=[
-                    {"role": "system", "content":
-                        "Ты пишешь официальные инструкции для железнодорожных путей необщего пользования. "
-                        "Пиши строго по образцу, официальным техническим языком."},
-                    {"role": "user", "content": SECTION6_PROMPT}
-                ],
-                temperature=0.3,
-                max_tokens=MAX_OUTPUT_TOKENS,
-                top_p=0.9,
-            )
-            if getattr(response, "usage", None):
-                log.info(
-                    f"=== [ТОКЕНЫ] 6: "
-                    f"prompt={response.usage.prompt_tokens}, "
-                    f"completion={response.usage.completion_tokens}, "
-                    f"total={response.usage.total_tokens} ==="
-                )
-
-            result = response.choices[0].message.content
-            if not result:
-                return ""
-
-            result = self._clean_text(result)
-            return self._postprocess_text(result)
-        except Exception as e:
-            log.exception(f"Ошибка генерации раздела 6: {e}")
-            return ""
+    def _generate_section6(self, passport_data: dict, appendices_titles: list[str] | None) -> str:
+        """Раздел 6 — типовые пункты из утверждённых инструкций и перечень приложений, без LLM."""
+        log.info("=== Раздел 6: ДОПОЛНИТЕЛЬНО (по шаблону) ===")
+        meta = passport_data.get("meta") or {}
+        company = str(meta.get("company_name") or "").strip()
+        station = str(meta.get("station_name") or "").strip()
+        text = SECTION6_TEMPLATE.format(
+            company=f" {company}" if company else "",
+            station=f" к железнодорожной станции {station}" if station else "",
+        )
+        if appendices_titles:
+            items = [re.sub(r"^Приложение\s+(\d+)\.\s*", r"\1. ", t) for t in appendices_titles]
+            text += "\n\n**ПЕРЕЧЕНЬ ПРИЛОЖЕНИЙ**\n" + "\n".join(items)
+        return text
 
     def generate_section(self, section_name: str, passport_data: dict, appendices_titles: list[str] = None) -> str:
         try:
             log.info(f"=== Генерация раздела: {section_name} ===")
 
             if section_name == "ДОПОЛНИТЕЛЬНО":
-                part = self._generate_section6()
-                if part and len(part) > 50:
-                    return f"6. ДОПОЛНИТЕЛЬНО\n\n{part}"
-                else:
-                    log.warning("    Раздел 6: пустой ответ, используется fallback")
-                    return f"6. ДОПОЛНИТЕЛЬНО\n\n[ОШИБКА ГЕНЕРАЦИИ РАЗДЕЛА 6]"
+                return self._generate_section6(passport_data, appendices_titles)
+
+            if self._ref_sources is None:
+                self._ref_sources = self._select_reference_sources(passport_data)
 
             facts = self._extract_structured_facts(passport_data)
 

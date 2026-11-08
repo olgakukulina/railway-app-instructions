@@ -18,7 +18,7 @@ import {
   STATIONS,
   STATUS_META,
 } from './constants'
-import { exportInstructionDocx, exportInstructionPdf } from './documentExport'
+import { safeFileName, triggerBlobDownload } from './documentExport'
 
 const PROFILE_KEY = 'railway-user-profile'
 const POLLING_INTERVAL_MS = 3000
@@ -514,9 +514,7 @@ function EditorView({
   onRetry,
   onChange,
   onSave,
-  onExportPdf,
-  onExportDocx,
-  onDownloadResult,
+  onDownload,
 }) {
   const title = getTaskTitle(task, instruction)
   const downloadOnly = Boolean(instruction?.downloadOnly)
@@ -534,28 +532,20 @@ function EditorView({
             type="button"
             className="primary-button"
             disabled={Boolean(exporting)}
-            onClick={onDownloadResult}
+            onClick={() => onDownload('pdf')}
           >
-            {exporting === 'result' ? 'Скачивание…' : 'Скачать результат'}
+            {exporting === 'pdf' ? 'Скачивание…' : 'Скачать PDF'}
+          </button>
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={Boolean(exporting)}
+            onClick={() => onDownload('docx')}
+          >
+            {exporting === 'docx' ? 'Скачивание…' : 'Скачать DOCX'}
           </button>
           {!downloadOnly && (
             <>
-              <button
-                type="button"
-                className="secondary-button"
-                disabled={!instruction || Boolean(exporting)}
-                onClick={onExportPdf}
-              >
-                {exporting === 'pdf' ? 'Формирование…' : 'PDF (локально)'}
-              </button>
-              <button
-                type="button"
-                className="secondary-button"
-                disabled={!instruction || Boolean(exporting)}
-                onClick={onExportDocx}
-              >
-                {exporting === 'docx' ? 'Формирование…' : 'DOCX (локально)'}
-              </button>
               <button
                 type="button"
                 className="secondary-button"
@@ -576,7 +566,7 @@ function EditorView({
           <div className="editor-message editor-message-error">
             <span>{error}</span>
             <button type="button" className="secondary-button" onClick={onRetry}>Повторить</button>
-            <button type="button" className="primary-button" onClick={onDownloadResult}>Скачать результат из Gateway</button>
+            <button type="button" className="primary-button" onClick={() => onDownload('pdf')}>Скачать PDF</button>
           </div>
         )}
 
@@ -587,8 +577,8 @@ function EditorView({
               Текст для редактора временно недоступен — скачай готовый PDF кнопкой
               <strong> «Скачать результат»</strong>.
             </p>
-            <button type="button" className="primary-button" onClick={onDownloadResult} disabled={Boolean(exporting)}>
-              {exporting === 'result' ? 'Скачивание…' : 'Скачать результат'}
+            <button type="button" className="primary-button" onClick={() => onDownload('pdf')} disabled={Boolean(exporting)}>
+              {exporting === 'pdf' ? 'Скачивание…' : 'Скачать PDF'}
             </button>
           </div>
         )}
@@ -602,7 +592,7 @@ function EditorView({
               <span>
                 {saveState === 'dirty' && 'Есть несохранённые изменения'}
                 {saveState === 'saving' && 'Сохранение…'}
-                {saveState === 'saved' && 'Изменения сохранены'}
+                {saveState === 'saved' && 'Изменения сохранены (в скачиваемый PDF/DOCX пока не попадают)'}
                 {saveState === 'idle' && 'Документ загружен из Gateway'}
               </span>
             </div>
@@ -933,62 +923,18 @@ export default function App() {
     }
   }
 
-  async function handleDownloadResult() {
+  // PDF и DOCX собирает assembler-service — с таблицами и приложениями
+  async function handleDownload(format) {
     if (!activeTask) return
 
-    setExporting('result')
+    setExporting(format)
     try {
-      const { blob, contentDisposition, contentType } = await downloadTask(getTaskId(activeTask))
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-
-      let filename = 'station-instruction.pdf'
-      const match = /filename=\"?([^\";]+)\"?/i.exec(contentDisposition || '')
-      if (match?.[1]) filename = match[1]
-      else if ((contentType || '').includes('wordprocessingml')) filename = 'station-instruction.docx'
-
-      link.download = filename
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      URL.revokeObjectURL(url)
+      const { blob } = await downloadTask(getTaskId(activeTask), format)
+      const title = getTaskTitle(activeTask, instruction)
+      const station = instruction?.station || getTaskStation(activeTask)
+      triggerBlobDownload(blob, safeFileName(station ? `${title} — ${station}` : title, format))
     } catch (error) {
-      window.alert(error.message || 'Не удалось скачать результат.')
-    } finally {
-      setExporting('')
-    }
-  }
-
-  async function handleExportPdf() {
-    if (!activeTask || !instruction) return
-
-    setExporting('pdf')
-    try {
-      await exportInstructionPdf({
-        content: instruction.content,
-        title: getTaskTitle(activeTask, instruction),
-        station: instruction.station || getTaskStation(activeTask) || 'Станция',
-      })
-    } catch (error) {
-      window.alert(error.message || 'Не удалось сформировать PDF.')
-    } finally {
-      setExporting('')
-    }
-  }
-
-  async function handleExportDocx() {
-    if (!activeTask || !instruction) return
-
-    setExporting('docx')
-    try {
-      await exportInstructionDocx({
-        content: instruction.content,
-        title: getTaskTitle(activeTask, instruction),
-        station: instruction.station || getTaskStation(activeTask) || 'Станция',
-      })
-    } catch (error) {
-      window.alert(error.message || 'Не удалось сформировать DOCX.')
+      window.alert(error.message || `Не удалось скачать ${format.toUpperCase()}.`)
     } finally {
       setExporting('')
     }
@@ -1115,9 +1061,7 @@ export default function App() {
           onRetry={() => loadInstruction(activeTask)}
           onChange={handleInstructionChange}
           onSave={handleSaveInstruction}
-          onExportPdf={handleExportPdf}
-          onExportDocx={handleExportDocx}
-          onDownloadResult={handleDownloadResult}
+          onDownload={handleDownload}
         />
       )}
 

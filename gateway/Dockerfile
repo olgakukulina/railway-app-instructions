@@ -1,6 +1,9 @@
 ﻿FROM maven:3.9.9-eclipse-temurin-21 AS build
 WORKDIR /build
 COPY pom.xml .
+COPY gateway/pom.xml ./gateway/pom.xml
+# Зависимости отдельным слоем: правки в коде не заставляют качать их заново
+RUN mvn -q -B dependency:go-offline
 COPY gateway ./gateway
 RUN mvn -q -DskipTests package
 

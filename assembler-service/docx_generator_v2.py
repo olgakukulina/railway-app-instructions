@@ -34,6 +34,7 @@ class Table:
     header_structure: Optional[list[tuple[int, int, str]]] = None
     complex_rows: Optional[list[dict]] = None
     is_complex: bool = False
+    numbered: bool = False
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], context: str) -> "Table":
@@ -75,6 +76,7 @@ class Table:
             header_structure=data.get("header_structure"),
             complex_rows=complex_rows,
             is_complex=is_complex,
+            numbered=bool(data.get("numbered", False)),
         )
 
 
@@ -677,7 +679,9 @@ class InstructionDocxBuilder:
 
         n_cols = len(table_data.headers) if table_data.headers else 7
         has_header = bool(table_data.headers)
-        header_row_count = 2 if table_data.header_structure else 1
+        header_row_count = (2 if table_data.header_structure else 1) if has_header else 0
+        # Строка с номерами колонок «1 2 3 …» под шапкой, как в эталонных инструкциях
+        number_row_count = 1 if has_header and table_data.numbered else 0
 
         if table_data.is_complex and table_data.complex_rows:
             total_data_rows = 0
@@ -689,13 +693,14 @@ class InstructionDocxBuilder:
         else:
             total_data_rows = len(table_data.rows)
 
-        n_rows = total_data_rows + header_row_count
+        n_rows = total_data_rows + header_row_count + number_row_count
         table = self.document.add_table(rows=n_rows, cols=n_cols)
         table.style = "Table Grid"
         table.alignment = WD_TABLE_ALIGNMENT.CENTER
         table.autofit = False
 
-        section = self.document.sections[0]
+        # Текущая (последняя) секция: у альбомных приложений ширина страницы больше
+        section = self.document.sections[-1]
         usable_width = section.page_width - section.left_margin - section.right_margin
         col_width = int(usable_width) // max(n_cols, 1)
         font_pt = 9 if n_cols >= 6 else 10
@@ -709,51 +714,32 @@ class InstructionDocxBuilder:
                           if rs == 1 and cs == 1]
 
                 col_idx = 0
+                # Колонки под объединёнными родителями («Границы пути» → «От», «До»)
+                sub_cols: list[int] = []
                 for rowspan, colspan, text in level1:
                     if rowspan == 2:
                         cell = table.cell(0, col_idx).merge(table.cell(1, col_idx))
                     else:
                         cell = table.cell(0, col_idx).merge(table.cell(0, col_idx + colspan - 1))
-                    cell.width = col_width
-                    p = cell.paragraphs[0]
-                    p.clear()
-                    run = p.add_run(text)
-                    run.bold = True
-                    run.font.size = Pt(font_pt)
-                    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                    if shading:
-                        run.font.color.rgb = RGBColor.from_string("FFFFFF")
-                        self._set_cell_shading(cell, shading)
+                        sub_cols.extend(range(col_idx, col_idx + colspan))
+                    self._fill_header_cell(cell, text, col_width * colspan, font_pt, shading)
                     col_idx += colspan
 
-                col_idx = 0
-                for rowspan, colspan, text in level2:
-                    cell = table.cell(1, col_idx)
-                    cell.width = col_width
-                    p = cell.paragraphs[0]
-                    p.clear()
-                    run = p.add_run(text)
-                    run.bold = True
-                    run.font.size = Pt(font_pt)
-                    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                    if shading:
-                        run.font.color.rgb = RGBColor.from_string("FFFFFF")
-                        self._set_cell_shading(cell, shading)
-                    col_idx += colspan
+                for (_, _, text), c in zip(level2, sub_cols):
+                    self._fill_header_cell(table.cell(1, c), text, col_width, font_pt, shading)
             else:
                 for c, header_text in enumerate(table_data.headers):
-                    cell = table.rows[0].cells[c]
-                    cell.width = col_width
+                    self._fill_header_cell(table.rows[0].cells[c], header_text, col_width, font_pt, shading)
+
+            if number_row_count:
+                for c in range(n_cols):
+                    cell = table.cell(header_row_count, c)
                     cell.text = ""
                     p = cell.paragraphs[0]
-                    run = p.add_run(header_text)
-                    run.bold = True
+                    run = p.add_run(str(c + 1))
                     run.font.size = Pt(font_pt)
                     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                    if shading:
-                        run.font.color.rgb = RGBColor.from_string("FFFFFF")
-                        self._set_cell_shading(cell, shading)
-            row_offset = header_row_count
+            row_offset = header_row_count + number_row_count
 
         if table_data.is_complex and table_data.complex_rows:
             self._add_complex_table_rows(table, table_data.complex_rows, row_offset, n_cols, col_width, font_pt)
@@ -848,6 +834,18 @@ class InstructionDocxBuilder:
                     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
                 current_row += num_norms
+
+    def _fill_header_cell(self, cell, text: str, width: int, font_pt: int, shading: Optional[str]) -> None:
+        cell.width = width
+        p = cell.paragraphs[0]
+        p.clear()
+        run = p.add_run(text)
+        run.bold = True
+        run.font.size = Pt(font_pt)
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        if shading:
+            run.font.color.rgb = RGBColor.from_string("FFFFFF")
+            self._set_cell_shading(cell, shading)
 
     @staticmethod
     def _set_cell_shading(cell, color_hex: str) -> None:

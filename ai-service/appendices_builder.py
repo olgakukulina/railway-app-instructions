@@ -73,8 +73,40 @@ def build_appendices(passport_data: dict[str, Any]) -> list[dict[str, Any]]:
     return appendices
 
 
+_PATH_NUM_RE = re.compile(r"^\d+[а-яa-z]?$", re.IGNORECASE)
+
+
+def _find_col(headers: list, *keywords: str) -> int | None:
+    """Индекс первой колонки, в заголовке которой есть любое из ключевых слов."""
+    for idx, header in enumerate(headers):
+        low = str(header).lower()
+        if any(k in low for k in keywords):
+            return idx
+    return None
+
+
+CONDITIONAL_WAGON_M = 14.0
+
+
+def _conditional_wagons(useful_length: str) -> str:
+    """Вместимость в условных вагонах: полезная длина / 14 м, с округлением вниз."""
+    try:
+        meters = float(str(useful_length).replace(",", ".").replace(" ", ""))
+    except ValueError:
+        return "-"
+    return str(math.floor(meters / CONDITIONAL_WAGON_M))
+
+
+def _cell(row: list, idx: int | None, default: str = "-") -> str:
+    if idx is None or idx >= len(row):
+        return default
+    value = str(row[idx]).strip()
+    return value or default
+
+
 def _build_track_registry(passport_data: dict) -> dict | None:
     tracks: dict[str, dict] = {}
+    rails: dict[str, list[str]] = {}
 
     for table in passport_data.get("source_tables", []):
         title = str(table.get("title", "")).lower()
@@ -84,35 +116,38 @@ def _build_track_registry(passport_data: dict) -> dict | None:
 
         is_registry = ("ведомость путей" in title or ("границ" in headers_str and "специализац" in headers_str))
         is_lengths = ("длине путей" in title or ("полная" in headers_str and "полезная" in headers_str))
+        is_rails = "тип рельсов" in title or "тип рельсов" in headers_str
 
-        if is_registry:
-            for row in rows:
-                if not isinstance(row, list) or len(row) < 3:
-                    continue
-                path_num = str(row[0]).strip()
-                # ДОБАВЛЕНА ПРОВЕРКА НА "ИТОГО" (регистронезависимая)
-                if not path_num or path_num.lower() in ("№ пут", "№ пути", "итого", "----", "-"):
-                    continue
-                tracks.setdefault(path_num, {})
-                tracks[path_num]["path_number"] = path_num
-                tracks[path_num]["specialization"] = str(row[1]).strip() if len(row) > 1 else "-"
-                tracks[path_num]["from_label"] = str(row[2]).strip() if len(row) > 2 else "-"
-                tracks[path_num]["to_label"] = str(row[3]).strip() if len(row) > 3 else "-"
+        # Порядок колонок в техпаспортах разный, поэтому ищем их по заголовкам
+        num_col = _find_col(headers, "№") or 0
+        from_col = _find_col(headers, "(от)", "от пикета")
+        to_col = _find_col(headers, "(до)", "до пикета")
 
-        elif is_lengths:
-            for row in rows:
-                if not isinstance(row, list) or len(row) < 4:
-                    continue
-                path_num = str(row[0]).strip()
-                # ДОБАВЛЕНА ПРОВЕРКА НА "ИТОГО"
-                if not path_num or path_num.lower() in ("№ пут", "№ пути", "итого", "-"):
-                    continue
-                tracks.setdefault(path_num, {})
-                tracks[path_num]["path_number"] = path_num
-                if len(row) > 3:
-                    tracks[path_num]["length_full_m"] = str(row[3]).strip()
-                if len(row) > 4:
-                    tracks[path_num]["length_useful_m"] = str(row[4]).strip()
+        for row in rows:
+            if not isinstance(row, list):
+                continue
+            path_num = _cell(row, num_col, "")
+            if not _PATH_NUM_RE.match(path_num):
+                continue
+
+            if is_registry:
+                track = tracks.setdefault(path_num, {"path_number": path_num})
+                track["specialization"] = _cell(row, _find_col(headers, "специализац", "назначен"))
+                track["from_label"] = _cell(row, from_col)
+                track["to_label"] = _cell(row, to_col)
+            elif is_lengths:
+                track = tracks.setdefault(path_num, {"path_number": path_num})
+                track["length_full_m"] = _cell(row, _find_col(headers, "полная"))
+                track["length_useful_m"] = _cell(row, _find_col(headers, "полезн"))
+            elif is_rails:
+                rail = _cell(row, _find_col(headers, "тип рельсов"), "")
+                for part in re.split(r"[,;/\s]+", rail):
+                    if part and part not in rails.setdefault(path_num, []):
+                        rails[path_num].append(part)
+
+    for path_num, rail_types in rails.items():
+        if path_num in tracks:
+            tracks[path_num]["rail_type"] = ", ".join(rail_types)
 
     if not tracks:
         section_1 = passport_data.get("section_1_general_characteristics", {})
@@ -162,42 +197,82 @@ def _build_track_registry(passport_data: dict) -> dict | None:
             data.get("path_number", "-"), data.get("specialization", "-"),
             data.get("from_label", "-"), data.get("to_label", "-"),
             data.get("length_full_m", "-"), data.get("length_useful_m", "-"),
-            "-", "-", "-", "Упор",
-            str(data.get("slope", "-")), "-", "15", "нет",
+            _conditional_wagons(data.get("length_useful_m", "-")), "-", "-",
+            # Уклон есть только на чертеже продольного профиля — без него не выдумываем
+            "-", str(data.get("slope", "-")), data.get("rail_type", "-"), "15", "нет",
         ])
 
     return {
         "headers": flat_headers,
         "header_structure": header_structure,
         "rows": rows_out,
+        "numbered": True,
     }
 
 
 def _build_switch_registry(passport_data: dict) -> dict | None:
+    switches: dict[str, dict] = {}
+
     for table in passport_data.get("source_tables", []):
         title = str(table.get("title", "")).lower()
         headers = table.get("headers") or []
         headers_str = " ".join(str(h).lower() for h in headers)
+        if not ("стрелочн" in title or "крестовин" in headers_str):
+            continue
 
-        is_switch = ("стрелочн" in title or "крестовин" in headers_str or "марка" in headers_str)
-        if is_switch:
-            rows = table.get("rows") or []
-            if rows and headers:
-                target_headers = [
-                    "Номер стрелочного перевода", "Способ управления стрелкой",
-                    "Кто переводит стрелку", "Тип рельсов", "Марка крестовины",
-                    "Допускаемая скорость движения (км/час) по прямому пути",
-                    "Допускаемая скорость движения (км/час) на боковой путь", "Вид перевода",
-                ]
-                mapped_rows = []
-                for row in rows:
-                    if not isinstance(row, list):
-                        continue
-                    padded_row = row + ["-"] * (len(target_headers) - len(row))
-                    mapped_rows.append(padded_row[:len(target_headers)])
-                return {"headers": target_headers, "rows": mapped_rows}
+        num_col = _find_col(headers, "№") or 0
+        kind_col = _find_col(headers, "вид", "тип стрелочного")
+        mark_col = _find_col(headers, "марка")
 
-    return None
+        for row in table.get("rows") or []:
+            if not isinstance(row, list):
+                continue
+            num = _cell(row, num_col, "")
+            if not _PATH_NUM_RE.match(num):
+                continue
+            sw = switches.setdefault(num, {"number": num})
+            kind = _cell(row, kind_col, "")
+            # «Ведомость стрелочных переводов»: вид и направление перевода
+            if "ведомост" in title and kind:
+                sw["kind"] = kind
+            # «Верхнее строение на стрелочных переводах»: тип рельсов внутри типа перевода
+            rail = re.search(r"[РP]\s?\d{2}", kind)
+            if rail and "rail_type" not in sw:
+                sw["rail_type"] = rail.group(0).replace(" ", "")
+            if mark_col is not None and "mark" not in sw:
+                sw["mark"] = _cell(row, mark_col)
+
+    if not switches:
+        return None
+
+    target_headers = [
+        "Номер стрелочного перевода", "Способ управления стрелкой",
+        "Кто переводит стрелку", "Тип рельсов", "Марка крестовины",
+        "Допускаемая скорость движения (км/час) по прямому пути",
+        "Допускаемая скорость движения (км/час) на боковой путь", "Вид перевода",
+    ]
+    header_structure = [
+        (2, 1, "Номер стрелочного перевода"), (2, 1, "Способ управления стрелкой"),
+        (2, 1, "Кто переводит стрелку"), (2, 1, "Тип рельсов"), (2, 1, "Марка крестовины"),
+        (1, 2, "Допускаемая скорость движения (км/час)"), (2, 1, "Вид перевода"),
+        (1, 1, "по прямому пути"), (1, 1, "на боковой путь"),
+    ]
+
+    rows_out = []
+    for num, sw in sorted(switches.items(), key=lambda kv: (len(kv[0]), kv[0])):
+        kind = sw.get("kind", "-")
+        control = "ручное" if "ручн" in kind.lower() else "-"
+        rows_out.append([
+            num, control, "-", sw.get("rail_type", "-"), sw.get("mark", "-"),
+            "-", "-", kind,
+        ])
+
+    return {
+        "headers": target_headers,
+        "header_structure": header_structure,
+        "rows": rows_out,
+        "numbered": True,
+    }
 
 
 def calculate_brake_shoes(axes: int, slope: float, storm_wind: bool = True) -> int:
@@ -287,6 +362,7 @@ def _build_brake_norms(passport_data: dict) -> dict | None:
         "header_structure": header_structure,
         "rows": rows,
         "complex": True,
+        "numbered": True,
     }
 
 
