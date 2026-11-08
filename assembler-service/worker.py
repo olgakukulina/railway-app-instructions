@@ -67,6 +67,20 @@ def _convert_docx_to_pdf(docx_path: Path, out_dir: Path) -> Path | None:
     return pdf_path
 
 
+def _download_appendix_images(minio, payload: dict, tmp: Path) -> None:
+    """Чертежи приложений (images: [{bucket, object_key}]) → локальные файлы в appendix["image_paths"]."""
+    for a_idx, appendix in enumerate(payload.get("appendices") or []):
+        paths = []
+        for i_idx, image in enumerate(appendix.get("images") or []):
+            path = tmp / f"appendix{a_idx + 1}_{i_idx + 1}{Path(image['object_key']).suffix}"
+            try:
+                minio.fget_object(image["bucket"], image["object_key"], str(path))
+                paths.append(str(path))
+            except Exception:  # noqa: BLE001
+                log.exception("Appendix image download failed: %s", image)
+        appendix["image_paths"] = paths
+
+
 def handle_generated(event: dict) -> None:
     if event.get("eventType") != "GENERATED":
         log.warning("Skip unexpected eventType=%s", event.get("eventType"))
@@ -81,10 +95,11 @@ def handle_generated(event: dict) -> None:
 
     minio = create_minio_client()
     payload = download_json(minio, GENERATED_BUCKET, generated_key)
-    docx_bytes = generate_docx_bytes(payload)
 
     with tempfile.TemporaryDirectory(prefix="assemble_") as tmpdir:
         tmp = Path(tmpdir)
+        _download_appendix_images(minio, payload, tmp)
+        docx_bytes = generate_docx_bytes(payload)
         docx_path = tmp / "instruction.docx"
         docx_path.write_bytes(docx_bytes)
 

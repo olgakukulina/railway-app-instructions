@@ -98,6 +98,8 @@ class Appendix:
     table: Optional[Table] = None
     blocks: Optional[list[dict]] = None
     orientation: str = "portrait"
+    # Локальные пути картинок; worker скачивает их из MinIO до сборки
+    image_paths: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -161,7 +163,7 @@ class InstructionDocument:
             elif a_type == "complex":
                 blocks = a.get("blocks", [])
 
-            orientation = "landscape" if i + 1 in [1, 2, 3, 4, 5, 7] else "portrait"
+            orientation = a.get("orientation") or ("landscape" if i + 1 in [1, 2, 3, 4, 5, 7] else "portrait")
 
             appendices.append(
                 Appendix(
@@ -172,6 +174,7 @@ class InstructionDocument:
                     table=table_obj,
                     blocks=blocks,
                     orientation=orientation,
+                    image_paths=[str(p) for p in a.get("image_paths") or []],
                 )
             )
 
@@ -596,9 +599,11 @@ class InstructionDocxBuilder:
 
             if appendix.type == "text" and appendix.text:
                 self._add_section_body(appendix.text)
+            elif appendix.type == "image" and appendix.image_paths:
+                self._add_appendix_images(appendix.image_paths)
             elif appendix.type == "image" and appendix.source_url:
                 note = self.document.add_paragraph()
-                note_run = note.add_run(f"[изображение: {appendix.source_url}]")
+                note_run = note.add_run("Чертёж в техпаспорте не найден — прилагается отдельно.")
                 note_run.italic = True
                 note_run.font.color.rgb = RGBColor.from_string("808080")
             elif appendix.type == "table" and appendix.table:
@@ -607,6 +612,22 @@ class InstructionDocxBuilder:
                 self._add_complex_appendix(appendix)
             else:
                 self.document.add_paragraph("(содержимое приложения недоступно)")
+
+    def _add_appendix_images(self, paths: list[str]) -> None:
+        """Чертежи техпаспорта: каждый на своём листе, вписан в поле страницы с сохранением пропорций."""
+        from docx.image.image import Image as DocxImage
+
+        section = self.document.sections[-1]
+        max_width = section.page_width - section.left_margin - section.right_margin
+        # Запас под заголовок приложения над картинкой
+        max_height = section.page_height - section.top_margin - section.bottom_margin - Cm(2)
+        for idx, path in enumerate(paths):
+            if idx > 0:
+                self.document.add_page_break()
+            image = DocxImage.from_file(path)
+            scale = min(max_width / image.px_width, max_height / image.px_height)
+            self.document.add_picture(path, width=int(image.px_width * scale), height=int(image.px_height * scale))
+            self.document.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
 
     def _add_complex_appendix(self, appendix) -> None:
         blocks = appendix.blocks or []

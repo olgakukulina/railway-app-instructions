@@ -103,6 +103,8 @@ services:
       context: ./document-service
       dockerfile: Dockerfile
     container_name: railway-document-service
+    volumes:
+      - ./document-service/app:/app/app
     environment:
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_USER: railway

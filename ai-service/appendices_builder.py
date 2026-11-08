@@ -6,6 +6,63 @@ from typing import Any
 
 log = logging.getLogger(__name__)
 
+TRACK_HEADERS = [
+    "№ Пути", "Назначение пути", "Границы пути (От)", "Границы пути (До)",
+    "Полная длина, м", "Полезная длина, м", "Вместимость, усл. ваг.",
+    "Вместимость мест погрузки и выгрузки, физ.ваг.", "Мин. радиус кривых, м",
+    "Максимальный уклон (В какую сторону)", "Максимальный уклон (Величина, тыс.)",
+    "Тип рельсов", "Макс. допус. скор. движ., км/ч", "Наличие электрич. изоляции пути",
+]
+TRACK_HEADER_STRUCTURE = [
+    (2, 1, "№ Пути"), (2, 1, "Назначение пути"),
+    (1, 2, "Границы пути"),
+    (2, 1, "Полная длина, м"), (2, 1, "Полезная длина, м"),
+    (2, 1, "Вместимость, усл. ваг."), (2, 1, "Вместимость мест погрузки и выгрузки, физ.ваг."),
+    (2, 1, "Мин. радиус кривых, м"),
+    (1, 2, "Максимальный уклон"),
+    (2, 1, "Тип рельсов"), (2, 1, "Макс. допус. скор. движ., км/ч"),
+    (2, 1, "Наличие электрич. изоляции пути"),
+    (1, 1, "От"), (1, 1, "До"),
+    (1, 1, "В какую сторону"), (1, 1, "Величина, тыс."),
+]
+
+SWITCH_HEADERS = [
+    "Номер стрелочного перевода", "Способ управления стрелкой",
+    "Кто переводит стрелку", "Тип рельсов", "Марка крестовины",
+    "Допускаемая скорость движения (км/час) по прямому пути",
+    "Допускаемая скорость движения (км/час) на боковой путь", "Вид перевода",
+]
+SWITCH_HEADER_STRUCTURE = [
+    (2, 1, "Номер стрелочного перевода"), (2, 1, "Способ управления стрелкой"),
+    (2, 1, "Кто переводит стрелку"), (2, 1, "Тип рельсов"), (2, 1, "Марка крестовины"),
+    (1, 2, "Допускаемая скорость движения (км/час)"), (2, 1, "Вид перевода"),
+    (1, 1, "по прямому пути"), (1, 1, "на боковой путь"),
+]
+
+BRAKE_HEADERS = [
+    "№ пути", "Максимальный уклон", "С какой стороны производится закрепление",
+    "Нормы закрепления (Количество тормозных башмаков)",
+    "Нормы закрепления (Количество осей)",
+    "Кто и когда производит закрепление", "Кто и когда снимает закрепление",
+]
+BRAKE_HEADER_STRUCTURE = [
+    (2, 1, "№ пути"), (2, 1, "Максимальный уклон"),
+    (2, 1, "С какой стороны производится закрепление"),
+    (1, 2, "Нормы закрепления"),
+    (2, 1, "Кто и когда производит закрепление"), (2, 1, "Кто и когда снимает закрепление"),
+    (1, 1, "Количество тормозных башмаков"), (1, 1, "Количество осей"),
+]
+
+
+def _empty_table(headers: list[str], header_structure: list) -> dict:
+    """Таблица без данных — строка прочерков, как в эталонах: нумерация приложений не должна съезжать."""
+    return {
+        "headers": headers,
+        "header_structure": header_structure,
+        "rows": [["-"] * len(headers)],
+        "numbered": True,
+    }
+
 
 def build_appendices(passport_data: dict[str, Any]) -> list[dict[str, Any]]:
     appendices: list[dict[str, Any]] = []
@@ -13,44 +70,46 @@ def build_appendices(passport_data: dict[str, Any]) -> list[dict[str, Any]]:
     company = meta.get("company_name") or "Предприятие"
     station = meta.get("station_name") or "Станция"
 
-    # Приложение 1 - Схема
+    # Приложение 1 - Схема: «План путей» из чертежей техпаспорта
     appendices.append({
         "title": f"Схема железнодорожного пути необщего пользования {company}",
         "type": "image",
+        "orientation": "landscape",
+        "images": _drawings(passport_data, "plan"),
         "source_url": "images/appendix1_scheme.png",
     })
 
+    # Приложения 2–4 есть всегда: текст инструкции ссылается на них по номерам
     # Приложение 2 - Ведомость путей (с объединёнными заголовками)
-    track_table = _build_track_registry(passport_data)
-    if track_table:
-        appendices.append({
-            "title": "Ведомость железнодорожного пути необщего пользования",
-            "type": "table",
-            "table": track_table,
-        })
+    appendices.append({
+        "title": "Ведомость железнодорожного пути необщего пользования",
+        "type": "table",
+        "orientation": "landscape",
+        "table": _build_track_registry(passport_data) or _empty_table(TRACK_HEADERS, TRACK_HEADER_STRUCTURE),
+    })
 
     # Приложение 3 - Ведомость стрелочных переводов
-    switch_table = _build_switch_registry(passport_data)
-    if switch_table:
-        appendices.append({
-            "title": "Ведомость стрелочных переводов железнодорожного пути необщего пользования",
-            "type": "table",
-            "table": switch_table,
-        })
+    appendices.append({
+        "title": "Ведомость стрелочных переводов железнодорожного пути необщего пользования",
+        "type": "table",
+        "orientation": "landscape",
+        "table": _build_switch_registry(passport_data) or _empty_table(SWITCH_HEADERS, SWITCH_HEADER_STRUCTURE),
+    })
 
     # Приложение 4 - Нормы закрепления (complex-таблица)
-    brake_table = _build_brake_norms(passport_data)
-    if brake_table:
-        appendices.append({
-            "title": "Порядок и нормы закрепления вагонов на железнодорожном пути необщего пользования",
-            "type": "table",
-            "table": brake_table,
-        })
+    appendices.append({
+        "title": "Порядок и нормы закрепления вагонов на железнодорожном пути необщего пользования",
+        "type": "table",
+        "orientation": "landscape",
+        "table": _build_brake_norms(passport_data) or _empty_table(BRAKE_HEADERS, BRAKE_HEADER_STRUCTURE),
+    })
 
-    # Приложение 5 - Продольный профиль
+    # Приложение 5 - Продольный профиль: листы «Продольный профиль» из техпаспорта
     appendices.append({
         "title": f"Продольный профиль железнодорожного пути необщего пользования {company}",
         "type": "image",
+        "orientation": "landscape",
+        "images": _drawings(passport_data, "profile"),
         "source_url": "images/appendix5_profile.png",
     })
 
@@ -59,18 +118,30 @@ def build_appendices(passport_data: dict[str, Any]) -> list[dict[str, Any]]:
     appendices.append({
         "title": "Расчёт норм закрепления вагонов",
         "type": "complex",
+        "orientation": "portrait",
         "blocks": calc_data["blocks"] if calc_data else [],
     })
 
-    # Приложение 7 - Схема маршрута
+    # Приложение 7 - Схема маршрута (в техпаспорте её нет)
     appendices.append({
         "title": "Схема маршрута технологического прохода по железнодорожному пути необщего пользования",
         "type": "image",
+        "orientation": "landscape",
+        "images": [],
         "source_url": "images/appendix7_techpass.png",
     })
 
     log.info("Собрано приложений: %s", len(appendices))
     return appendices
+
+
+def _drawings(passport_data: dict, kind: str) -> list[dict]:
+    """Чертежи техпаспорта нужного вида (plan / profile), сохранённые document-service в MinIO."""
+    return [
+        {"bucket": d["bucket"], "object_key": d["object_key"]}
+        for d in passport_data.get("drawings") or []
+        if d.get("kind") == kind and d.get("object_key")
+    ]
 
 
 _PATH_NUM_RE = re.compile(r"^\d+[а-яa-z]?$", re.IGNORECASE)
@@ -170,27 +241,6 @@ def _build_track_registry(passport_data: dict) -> dict | None:
     if not tracks:
         return None
 
-    flat_headers = [
-        "№ Пути", "Назначение пути", "Границы пути (От)", "Границы пути (До)",
-        "Полная длина, м", "Полезная длина, м", "Вместимость, усл. ваг.",
-        "Вместимость мест погрузки и выгрузки, физ.ваг.", "Мин. радиус кривых, м",
-        "Максимальный уклон (В какую сторону)", "Максимальный уклон (Величина, тыс.)",
-        "Тип рельсов", "Макс. допус. скор. движ., км/ч", "Наличие электрич. изоляции пути",
-    ]
-
-    header_structure = [
-        (2, 1, "№ Пути"), (2, 1, "Назначение пути"),
-        (1, 2, "Границы пути"),
-        (2, 1, "Полная длина, м"), (2, 1, "Полезная длина, м"),
-        (2, 1, "Вместимость, усл. ваг."), (2, 1, "Вместимость мест погрузки и выгрузки, физ.ваг."),
-        (2, 1, "Мин. радиус кривых, м"),
-        (1, 2, "Максимальный уклон"),
-        (2, 1, "Тип рельсов"), (2, 1, "Макс. допус. скор. движ., км/ч"),
-        (2, 1, "Наличие электрич. изоляции пути"),
-        (1, 1, "От"), (1, 1, "До"),
-        (1, 1, "В какую сторону"), (1, 1, "Величина, тыс."),
-    ]
-
     rows_out = []
     for path_num, data in sorted(tracks.items()):
         rows_out.append([
@@ -203,8 +253,8 @@ def _build_track_registry(passport_data: dict) -> dict | None:
         ])
 
     return {
-        "headers": flat_headers,
-        "header_structure": header_structure,
+        "headers": TRACK_HEADERS,
+        "header_structure": TRACK_HEADER_STRUCTURE,
         "rows": rows_out,
         "numbered": True,
     }
@@ -245,19 +295,6 @@ def _build_switch_registry(passport_data: dict) -> dict | None:
     if not switches:
         return None
 
-    target_headers = [
-        "Номер стрелочного перевода", "Способ управления стрелкой",
-        "Кто переводит стрелку", "Тип рельсов", "Марка крестовины",
-        "Допускаемая скорость движения (км/час) по прямому пути",
-        "Допускаемая скорость движения (км/час) на боковой путь", "Вид перевода",
-    ]
-    header_structure = [
-        (2, 1, "Номер стрелочного перевода"), (2, 1, "Способ управления стрелкой"),
-        (2, 1, "Кто переводит стрелку"), (2, 1, "Тип рельсов"), (2, 1, "Марка крестовины"),
-        (1, 2, "Допускаемая скорость движения (км/час)"), (2, 1, "Вид перевода"),
-        (1, 1, "по прямому пути"), (1, 1, "на боковой путь"),
-    ]
-
     rows_out = []
     for num, sw in sorted(switches.items(), key=lambda kv: (len(kv[0]), kv[0])):
         kind = sw.get("kind", "-")
@@ -268,8 +305,8 @@ def _build_switch_registry(passport_data: dict) -> dict | None:
         ])
 
     return {
-        "headers": target_headers,
-        "header_structure": header_structure,
+        "headers": SWITCH_HEADERS,
+        "header_structure": SWITCH_HEADER_STRUCTURE,
         "rows": rows_out,
         "numbered": True,
     }
@@ -305,21 +342,6 @@ def _build_brake_norms(passport_data: dict) -> dict | None:
     tracks = _build_track_registry(passport_data)
     if not tracks:
         return None
-
-    flat_headers = [
-        "№ пути", "Максимальный уклон", "С какой стороны производится закрепление",
-        "Нормы закрепления (Количество тормозных башмаков)",
-        "Нормы закрепления (Количество осей)",
-        "Кто и когда производит закрепление", "Кто и когда снимает закрепление",
-    ]
-
-    header_structure = [
-        (2, 1, "№ пути"), (2, 1, "Максимальный уклон"),
-        (2, 1, "С какой стороны производится закрепление"),
-        (1, 2, "Нормы закрепления"),
-        (2, 1, "Кто и когда производит закрепление"), (2, 1, "Кто и когда снимает закрепление"),
-        (1, 1, "Количество тормозных башмаков"), (1, 1, "Количество осей"),
-    ]
 
     DEFAULT_SLOPE = 1.0
     rows = []
@@ -358,8 +380,8 @@ def _build_brake_norms(passport_data: dict) -> dict | None:
         return None
 
     return {
-        "headers": flat_headers,
-        "header_structure": header_structure,
+        "headers": BRAKE_HEADERS,
+        "header_structure": BRAKE_HEADER_STRUCTURE,
         "rows": rows,
         "complex": True,
         "numbered": True,
