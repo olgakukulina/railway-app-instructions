@@ -67,12 +67,19 @@ def _empty_table(headers: list[str], header_structure: list) -> dict:
 def build_appendices(passport_data: dict[str, Any]) -> list[dict[str, Any]]:
     appendices: list[dict[str, Any]] = []
     meta = passport_data.get("meta") or {}
-    company = meta.get("company_name") or "Предприятие"
-    station = meta.get("station_name") or "Станция"
+
+    def subject(ending: str) -> str:
+        """Хвост названия, как в эталонах: «ООО «…», примыкающего к железнодорожной станции …»."""
+        company = str(meta.get("company_name") or "").strip()
+        station = str(meta.get("station_name") or "").strip()
+        parts = [f" {company}" if company else ""]
+        if station:
+            parts.append(f"{',' if company else ''} примыкающ{ending} к железнодорожной станции {station}")
+        return "".join(parts)
 
     # Приложение 1 - Схема: «План путей» из чертежей техпаспорта
     appendices.append({
-        "title": f"Схема железнодорожного пути необщего пользования {company}",
+        "title": f"Схема железнодорожного пути необщего пользования{subject('его')}",
         "type": "image",
         "orientation": "landscape",
         "images": _drawings(passport_data, "plan"),
@@ -82,7 +89,7 @@ def build_appendices(passport_data: dict[str, Any]) -> list[dict[str, Any]]:
     # Приложения 2–4 есть всегда: текст инструкции ссылается на них по номерам
     # Приложение 2 - Ведомость путей (с объединёнными заголовками)
     appendices.append({
-        "title": "Ведомость железнодорожного пути необщего пользования",
+        "title": f"Ведомость железнодорожного пути необщего пользования{subject('его')}",
         "type": "table",
         "orientation": "landscape",
         "table": _build_track_registry(passport_data) or _empty_table(TRACK_HEADERS, TRACK_HEADER_STRUCTURE),
@@ -90,7 +97,7 @@ def build_appendices(passport_data: dict[str, Any]) -> list[dict[str, Any]]:
 
     # Приложение 3 - Ведомость стрелочных переводов
     appendices.append({
-        "title": "Ведомость стрелочных переводов железнодорожного пути необщего пользования",
+        "title": f"Ведомость стрелочных переводов железнодорожного пути необщего пользования{subject('его')}",
         "type": "table",
         "orientation": "landscape",
         "table": _build_switch_registry(passport_data) or _empty_table(SWITCH_HEADERS, SWITCH_HEADER_STRUCTURE),
@@ -98,7 +105,7 @@ def build_appendices(passport_data: dict[str, Any]) -> list[dict[str, Any]]:
 
     # Приложение 4 - Нормы закрепления (complex-таблица)
     appendices.append({
-        "title": "Порядок и нормы закрепления вагонов на железнодорожном пути необщего пользования",
+        "title": f"Порядок и нормы закрепления вагонов на железнодорожном пути необщего пользования{subject('ем')}",
         "type": "table",
         "orientation": "landscape",
         "table": _build_brake_norms(passport_data) or _empty_table(BRAKE_HEADERS, BRAKE_HEADER_STRUCTURE),
@@ -106,7 +113,7 @@ def build_appendices(passport_data: dict[str, Any]) -> list[dict[str, Any]]:
 
     # Приложение 5 - Продольный профиль: листы «Продольный профиль» из техпаспорта
     appendices.append({
-        "title": f"Продольный профиль железнодорожного пути необщего пользования {company}",
+        "title": f"Продольный профиль железнодорожного пути необщего пользования{subject('его')}",
         "type": "image",
         "orientation": "landscape",
         "images": _drawings(passport_data, "profile"),
@@ -116,7 +123,7 @@ def build_appendices(passport_data: dict[str, Any]) -> list[dict[str, Any]]:
     # Приложение 6 - Расчёт норм (complex-приложение: текст → таблица → формулы → текст)
     calc_data = _build_brake_calculation(passport_data)
     appendices.append({
-        "title": "Расчёт норм закрепления вагонов",
+        "title": f"Расчёт норм закрепления вагонов на железнодорожном пути необщего пользования{subject('ем')}",
         "type": "complex",
         "orientation": "portrait",
         "blocks": calc_data["blocks"] if calc_data else [],
@@ -124,7 +131,7 @@ def build_appendices(passport_data: dict[str, Any]) -> list[dict[str, Any]]:
 
     # Приложение 7 - Схема маршрута (в техпаспорте её нет)
     appendices.append({
-        "title": "Схема маршрута технологического прохода по железнодорожному пути необщего пользования",
+        "title": f"Схема маршрута технологического прохода по железнодорожному пути необщего пользования{subject('ему')}",
         "type": "image",
         "orientation": "landscape",
         "images": [],
