@@ -30,9 +30,6 @@ public interface TaskService {
         return downloadTask(userId, taskId, "pdf");
     }
 
-    /**
-     * @param format "pdf" or "docx" — assembler stores both side by side, differing only in extension
-     */
     Resource downloadTask(UUID userId, UUID taskId, String format);
 
     TaskContentResponse getTaskContent(UUID userId, UUID taskId);

@@ -923,7 +923,6 @@ export default function App() {
     }
   }
 
-  // PDF и DOCX собирает assembler-service — с таблицами и приложениями
   async function handleDownload(format) {
     if (!activeTask) return
 

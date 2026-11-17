@@ -203,7 +203,6 @@ export function createTask({ file, station }) {
   })
 }
 
-// format: 'pdf' | 'docx' — оба файла собирает assembler-service
 export function downloadTask(id, format = 'pdf') {
   return apiRequest(`/v1/tasks/${encodeURIComponent(id)}/download?format=${format}`, {
     responseType: 'blob',

@@ -1,11 +1,3 @@
-"""Загрузка эталонных инструкций в Qdrant.
-
-Каждая инструкция режется по подразделам («1.3. Место примыкания…» или
-автонумерованный жирный заголовок Word). На документ дополнительно
-кладётся одна «карточка» (kind=profile) — по ней ai_engine подбирает
-инструкции, похожие на текущий техпаспорт.
-"""
-
 import hashlib
 import os
 import re
@@ -32,7 +24,6 @@ _DEEPER_RE = re.compile(r"^\d{1,2}\.\d{1,2}\.\d")
 
 
 def _auto_numbered_heading(paragraph, text: str) -> bool:
-    """Заголовок с автонумерацией Word: номера в тексте нет, но абзац жирный и короткий."""
     if len(text) > 120 or text.endswith((".", ";", ":", ",")):
         return False
     if paragraph._p.find(".//" + qn("w:numPr")) is None:
@@ -64,7 +55,6 @@ def parse_docx(file_path: str) -> list[Document]:
 
     def flush():
         if section and title and lines:
-            # Заголовок внутри текста, чтобы поиск по названию подраздела находил этот фрагмент
             chunks.append(Document(
                 page_content=f"{title}\n" + "\n".join(lines)[:MAX_CHUNK_CHARS],
                 metadata={"kind": "subsection", "source": source, "section": section, "title": title},
@@ -81,7 +71,7 @@ def parse_docx(file_path: str) -> list[Document]:
             section, title, lines = int(m.group(1)), None, []
             continue
         if not section:
-            continue  # титульный лист и лист согласования
+            continue
 
         if section == 1:
             section_1_text.append(text)
@@ -115,7 +105,6 @@ def main():
             continue
         filepath = os.path.join(DOCS_DIR, filename)
         chunks = parse_docx(filepath)
-        # Одна и та же инструкция может лежать под разными именами файлов
         digest = hashlib.sha1("".join(c.page_content for c in chunks[1:]).encode()).hexdigest()
         if digest in seen_hashes:
             print(f"  пропуск дубликата: {filename}")

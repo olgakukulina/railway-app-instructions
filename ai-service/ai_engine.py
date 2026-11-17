@@ -1,3 +1,4 @@
+import difflib
 import json
 import os
 import logging
@@ -17,10 +18,16 @@ DEBUG_NO_LLM = os.getenv("DEBUG_NO_LLM", "false").lower() in ("1", "true", "yes"
 
 MAX_NARRATIVE_CHARS = 3000
 MAX_REFERENCE_CHARS = 1600
-REFERENCE_DOCS = 3      # сколько эталонных инструкций подбирать на один техпаспорт
-REFERENCE_CHUNKS = 2    # сколько фрагментов эталонов давать на один подраздел
+REFERENCE_DOCS = 3
+REFERENCE_CHUNKS = 2
 PASSPORT_PROFILE_CHARS = 1500
-TITLE_MATCH_MIN = 0.5   # доля общих слов в названиях подразделов, чтобы считать их одним подразделом
+TITLE_MATCH_MIN = 0.5
+STRICT_REFERENCE_MODE = os.getenv("STRICT_REFERENCE_MODE", "true").lower() in ("1", "true", "yes")
+STRICT_MIN_SIMILARITY = 0.6
+EXACT_TITLE_MATCH = 0.75
+MAX_TEMPLATE_CHARS = 4000
+BLANK = "______"
+STATIONS_FILE = os.getenv("REFERENCE_STATIONS_FILE", "./reference_docs/stations.json")
 MAX_TABLE_ROWS = 100
 MAX_FACTS_CHARS = 6000
 MAX_OUTPUT_TOKENS = 3000
@@ -208,8 +215,6 @@ SUBSECTION_KEYWORDS = {
     "5.3": {"keys": ["ответствен", "освещен", "содержан"], "tables": [], "requires_data": False},
 }
 
-# Раздел 6 одинаков во всех утверждённых инструкциях — собирается по шаблону, без LLM.
-# {company} — « ОАО «…»» или пусто, {station} — « к железнодорожной станции …» или пусто.
 SECTION6_TEMPLATE = """1. По вопросам, не предусмотренным настоящей Инструкцией, работники железнодорожной станции и железнодорожного пути необщего пользования обязаны руководствоваться Федеральным законом Российской Федерации №17-ФЗ от 10.01.2003 «О железнодорожном транспорте в Российской Федерации»; «Уставом железных дорог Российской Федерации»; Правилами технической эксплуатации железных дорог Российской Федерации, утвержденными приказом Минтранса России от 23.06.2022 №250; приложением №2 к Правилам технической эксплуатации железных дорог Российской Федерации — Инструкцией по организации движения поездов и маневровой работы на железнодорожном транспорте Российской Федерации; приложением №1 к Правилам технической эксплуатации железных дорог Российской Федерации — Инструкцией по сигнализации на железнодорожном транспорте Российской Федерации; инструкциями, указаниями и распоряжениями ОАО «РЖД», МПС, РФ, Дирекции управления движением и другими действующими документами по обеспечению безопасности движения поездов, сохранности вагонного парка и охраны труда.
 2. Причастные работники железнодорожной станции, эксплуатационного локомотивного депо и железнодорожного пути необщего пользования{company} обязаны исполнять требования настоящей Инструкции в полном объеме и изучать данную Инструкцию не реже одного раза в год по состоянию на 1 января.
 3. На владельца железнодорожного пути необщего пользования возлагается ответственность за подготовку и обучение ответственных работников порядку закрепления и применения норм закрепления подвижного состава на железнодорожном пути необщего пользования, согласно требованиям, отраженным в настоящей Инструкции.
@@ -240,8 +245,9 @@ class StationInstructionAI:
             collection_name=self.collection_name,
             embedding=self.embeddings
         )
-        # Эталонные инструкции, подобранные под текущий техпаспорт (см. generate_section)
         self._ref_sources: list[str] | None = None
+        self._used_templates: set[tuple[str, str]] = set()
+        self._core_facts = ""
 
         self.client = OpenAI(
             base_url=api_url,
@@ -252,7 +258,6 @@ class StationInstructionAI:
 
     @staticmethod
     def _normalize_spaces(text: str) -> str:
-        """Лишние пробелы убираем, но переносы строк оставляем: из них assembler делает абзацы."""
         text = re.sub(r'[ \t]+', ' ', text)
         text = re.sub(r' *\n *', '\n', text)
         text = re.sub(r'\n{3,}', '\n\n', text)
@@ -401,7 +406,6 @@ class StationInstructionAI:
 
     @staticmethod
     def _passport_profile(passport_data: dict) -> str:
-        """Текст для подбора похожих эталонов: предприятие, станция и начало описательной части паспорта."""
         meta = passport_data.get("meta") or {}
         parts = [str(meta.get("company_name") or ""), str(meta.get("station_name") or "")]
         for item in passport_data.get("source_narrative") or []:
@@ -409,8 +413,26 @@ class StationInstructionAI:
                 parts.append(str(item.get("text") or ""))
         return "\n".join(p for p in parts if p)[:PASSPORT_PROFILE_CHARS]
 
+    @staticmethod
+    def _mentions_station(source: str, station: str) -> bool:
+        return bool(re.search(rf"(?<![а-яё]){re.escape(station.lower())}(?![а-яё])", source.lower()))
+
+    def _same_division_sources(self, sources: list[str], station: str) -> list[str]:
+        try:
+            with open(STATIONS_FILE, encoding="utf-8") as f:
+                divisions = {k.strip().lower(): str(v).strip() for k, v in json.load(f).items()}
+        except FileNotFoundError:
+            return []
+        except Exception as e:
+            log.warning(f"Не удалось прочитать справочник станций {STATIONS_FILE}: {e}")
+            return []
+        division = divisions.get(station)
+        if not division:
+            return []
+        neighbours = [name for name, div in divisions.items() if div == division and name != station]
+        return [s for s in sources if any(self._mentions_station(s, name) for name in neighbours)]
+
     def _select_reference_sources(self, passport_data: dict) -> list[str]:
-        """Эталоны для техпаспорта: инструкции той же станции, затем самые похожие по содержанию."""
         station = str((passport_data.get("meta") or {}).get("station_name") or "").strip().lower()
         try:
             profiles, _ = self.qdrant.scroll(
@@ -420,9 +442,8 @@ class StationInstructionAI:
                 with_payload=True,
             )
             sources = [p.payload["metadata"]["source"] for p in profiles]
-            # «Чита» должна найти «ст. Чита-1», но не «Читаглавснаб»
-            station_re = re.compile(rf"(?<![а-яё]){re.escape(station)}(?![а-яё])") if station else None
-            same_station = [s for s in sources if station_re and station_re.search(s.lower())]
+            same_station = [s for s in sources if station and self._mentions_station(s, station)]
+            same_division = self._same_division_sources(sources, station)
             similar = [
                 d.metadata["source"]
                 for d in self.vector_store.similarity_search(
@@ -435,7 +456,7 @@ class StationInstructionAI:
             log.warning(f"Не удалось подобрать эталонные инструкции: {e}")
             return []
 
-        chosen = list(dict.fromkeys(same_station + similar))[:REFERENCE_DOCS]
+        chosen = list(dict.fromkeys(same_station + same_division + similar))[:REFERENCE_DOCS]
         log.info(f"=== [ОТЛАДКА] Эталоны для станции '{station}': {chosen} ===")
         return chosen
 
@@ -452,7 +473,6 @@ class StationInstructionAI:
             candidates, _ = self.qdrant.scroll(
                 self.collection_name, scroll_filter=section_filter, limit=500, with_payload=True,
             )
-            # Сначала совпадение названий подразделов: эмбеддинги rubert-tiny2 тут слишком шумные
             wanted = self._title_stems(subsection_title)
             best: dict[str, tuple[float, str]] = {}
             for point in candidates:
@@ -461,7 +481,6 @@ class StationInstructionAI:
                 score = len(wanted & stems) / max(len(wanted | stems), 1)
                 if score >= TITLE_MATCH_MIN and score > best.get(md["source"], (0.0, ""))[0]:
                     best[md["source"]] = (score, point.payload["page_content"].strip())
-            # Эталоны, где подраздел назван иначе, — смысловым поиском
             if len(best) < len(self._ref_sources):
                 for d in self.vector_store.similarity_search(
                     subsection_title, k=REFERENCE_CHUNKS * len(self._ref_sources), filter=section_filter,
@@ -471,12 +490,64 @@ class StationInstructionAI:
             log.warning(f"Не удалось получить референс для '{subsection_num} {subsection_title}': {e}")
             return ""
 
-        # Эталон той же станции идёт первым
         ordered = [best[s][1] for s in self._ref_sources if s in best][:REFERENCE_CHUNKS]
         per_chunk = MAX_REFERENCE_CHARS // max(len(ordered), 1)
         ref = "\n---\n".join(chunk[:per_chunk] for chunk in ordered)
         log.info(f"=== [ОТЛАДКА] Референс найден: {len(ref)} символов из {len(ordered)} эталонов ===")
         return ref
+
+    @staticmethod
+    def _core_facts_text(passport_data: dict) -> str:
+        meta = passport_data.get("meta") or {}
+        lines = [f"{key}: {value}" for key, value in meta.items() if value and not isinstance(value, (dict, list))]
+        try:
+            from appendices_builder import _build_track_registry
+            registry = _build_track_registry(passport_data)
+        except Exception as e:
+            log.warning(f"Не удалось собрать сведения о путях: {e}")
+            registry = None
+        for row in (registry or {}).get("rows") or []:
+            path, purpose, start, end, full, useful = row[:6]
+            side, slope = row[9], row[10]
+            line = f"путь № {path}: назначение {purpose}, от {start} до {end}, полная длина {full} м, полезная {useful} м"
+            if slope != "-":
+                line += f", максимальный уклон {slope} ‰ в сторону {side}"
+            lines.append(line)
+        return "\n".join(lines)
+
+    def _reference_template(self, subsection_num: str, subsection_title: str) -> tuple[str, str] | None:
+        if not self._ref_sources:
+            return None
+        try:
+            section = int(subsection_num.split(".")[0])
+            candidates, _ = self.qdrant.scroll(
+                self.collection_name,
+                scroll_filter=self._metadata_filter(kind="subsection", section=section, source=self._ref_sources),
+                limit=500,
+                with_payload=True,
+            )
+        except Exception as e:
+            log.warning(f"Не удалось получить шаблон для '{subsection_num} {subsection_title}': {e}")
+            return None
+        wanted = self._title_stems(subsection_title)
+        best: dict[str, tuple[float, str, str]] = {}
+        for point in candidates:
+            md = point.payload["metadata"]
+            stems = self._title_stems(md["title"])
+            score = len(wanted & stems) / max(len(wanted | stems), 1)
+            if (md["source"], md["title"]) in self._used_templates:
+                continue
+            if score >= TITLE_MATCH_MIN and score > best.get(md["source"], (0.0, "", ""))[0]:
+                best[md["source"]] = (score, md["title"], point.payload["page_content"])
+        ranked = [s for s in self._ref_sources if s in best]
+        if not ranked:
+            return None
+        source = next((s for s in ranked if best[s][0] >= EXACT_TITLE_MATCH),
+                      max(ranked, key=lambda s: best[s][0]))
+        _, title, text = best[source]
+        self._used_templates.add((source, title))
+        body = text.split("\n", 1)[1] if text.startswith(title) and "\n" in text else text
+        return body.strip()[:MAX_TEMPLATE_CHARS], source
 
     def _dedupe_lines(self, text: str) -> str:
         lines = text.split("\n")
@@ -501,7 +572,7 @@ class StationInstructionAI:
 
 Расчет норм закрепления на грузовых фронтах железнодорожного пути необщего пользования произведен согласно пунктов 8 (подпункт 3), 12, 15 приложения №12 ИДП, утв. приказом Минтранса России от 23.06.2022г. №250, с учетом усиления закрепления на штормовой ветер (нормы увеличиваются на 7 тормозных башмаков на каждые 200 осей), по формуле:
 
-K = (N × (4i + 1)) / 200 + (7 × N) / 200
+K = (N × (4i + 1))/200 + (7 × N)/200
 
 где K – необходимое количество тормозных башмаков;
 N – количество осей в составе (группе);
@@ -518,6 +589,14 @@ i – максимальная величина уклона пути в тыс�
         if subsection_num == "4.1":
             log.info(f"=== [ОТЛАДКА] Подраздел {subsection_num}: сгенерирован по шаблону (без LLM) ===")
             return self._generate_fixed_41()
+
+        if STRICT_REFERENCE_MODE and not DEBUG_NO_LLM:
+            template = self._reference_template(subsection_num, subsection_title)
+            if template:
+                strict = self._generate_from_template(subsection_num, subsection_title, template[0], template[1],
+                                                      facts_text, appendices_titles)
+                if strict:
+                    return strict
 
         hints = SUBSECTION_HINTS.get(subsection_num, [])
         hints_text = "\n".join(f"- {h}" for h in hints)
@@ -559,7 +638,7 @@ i – максимальная величина уклона пути в тыс�
 ТРЕБОВАНИЯ:
 - Объём: {min_chars}-{max_chars} символов. Пиши развёрнуто в этих рамках.
 - Официальный технический язык, как в нормативном документе.
-- ФОРМУЛЫ: Оформляй математические формулы обычным текстом. Не используй LaTeX (никаких \\[, \\], \\frac)! Дроби пиши через слэш, например: K = (N(4i+1)) / 200 + (7N) / 200. Для умножения используй знак ×.
+- ФОРМУЛЫ: Оформляй математические формулы обычным текстом. Не используй LaTeX (никаких \\[, \\], \\frac)! Дроби пиши через слэш без пробелов, например: K = (N × (4i + 1))/200 + (7 × N)/200. Для умножения используй знак ×.
 - ЗАПРЕЩЕНО: выдумывать номера путей, номера стрелочных переводов, номера тупиков, пикеты, названия организаций (типа ООО «ТрансЛогистик»). Используй только то, что есть в ДАННЫХ.
 - РАЗРЕШЕНО: использовать типовые нормативные значения из блока выше, раскрывать общий порядок действий.
 - НЕ повторяй один и тот же абзац дважды. Если нечего добавить — заканчивай.
@@ -615,6 +694,75 @@ i – максимальная величина уклона пути в тыс�
             log.exception(f"Ошибка генерации подраздела {subsection_num}: {e}")
             return ""
 
+    @staticmethod
+    def _similarity(template: str, text: str) -> float:
+        def norm(value: str) -> str:
+            value = re.sub(r"…|\.\.\.|_{3,}", " ", value.lower())
+            return re.sub(r"\s+", " ", value).strip()
+        return difflib.SequenceMatcher(None, norm(template), norm(text)).ratio()
+
+    def _generate_from_template(self, subsection_num: str, subsection_title: str, template: str, source: str,
+                                facts_text: str, appendices_titles: list[str] | None) -> str:
+        data_block = "\n".join(part for part in (self._core_facts, facts_text.strip()) if part) or "отсутствуют"
+        apps_text = "\n".join(f"- {t}" for t in appendices_titles or []) or "- нет"
+        prompt = f"""Ниже ШАБЛОН подраздела «{subsection_title}» из утверждённой инструкции этой дороги. Проверяющие требуют именно этих формулировок и построения предложений.
+
+Перепиши ШАБЛОН ДОСЛОВНО:
+- сохрани все предложения, их порядок и построение, слова и обороты; не добавляй новых предложений и не перефразируй;
+- многоточия «…» и «...» — скрытые данные: замени каждое значением из ДАННЫХ ИЗ ТЕХПАСПОРТА (номер пути, станция, предприятие, пикет, уклон, количество и т. п.);
+- стандартные значения (скорости движения, расстояния остановки и т. п.) бери из ТИПОВЫХ НОРМ, если в ДАННЫХ их нет;
+- если нужного значения нет ни в ДАННЫХ, ни в ТИПОВЫХ НОРМАХ — поставь «{BLANK}», ничего не выдумывай;
+- если предложение описывает то, чего по ДАННЫМ на этом пути точно нет (например, лишний грузовой фронт или стрелочный перевод), удали только это предложение;
+- номера приложений сверяй со списком ПРИЛОЖЕНИЯ;
+- выведи только текст подраздела, без заголовка и пояснений.
+
+ШАБЛОН:
+{template}
+
+ДАННЫЕ ИЗ ТЕХПАСПОРТА:
+{data_block}
+
+ТИПОВЫЕ НОРМЫ:
+{TYPICAL_NORMS}
+
+ПРИЛОЖЕНИЯ:
+{apps_text}
+
+ТЕКСТ ПОДРАЗДЕЛА {subsection_num}:"""
+
+        best_text, best_score = "", -1.0
+        messages = [
+            {"role": "system", "content":
+                "Ты заполняешь шаблоны официальных инструкций для железнодорожных путей необщего пользования. "
+                "Текст шаблона переносишь дословно, меняешь только скрытые данные. Никогда не выдумываешь данные."},
+            {"role": "user", "content": prompt},
+        ]
+        for attempt in range(2):
+            try:
+                response = self.client.chat.completions.create(
+                    model=self.model_name, messages=messages, temperature=0.1, max_tokens=MAX_OUTPUT_TOKENS,
+                )
+            except Exception as e:
+                log.exception(f"Ошибка строгой генерации подраздела {subsection_num}: {e}")
+                break
+            raw = response.choices[0].message.content or ""
+            text = self._postprocess_text(self._clean_text(raw))
+            text = re.sub(r"…|(?<!\.)\.\.\.(?!\.)", BLANK, text)
+            score = self._similarity(template, text)
+            log.info(f"=== [ШАБЛОН] {subsection_num}: «{source}», совпадение {score:.2f}, попытка {attempt + 1} ===")
+            if score > best_score:
+                best_text, best_score = text, score
+            if score >= STRICT_MIN_SIMILARITY:
+                break
+            messages += [
+                {"role": "assistant", "content": raw},
+                {"role": "user", "content": "Текст слишком отличается от ШАБЛОНА. Перепиши ШАБЛОН ещё раз дословно, "
+                                            "меняя только многоточия на данные или на «" + BLANK + "»."},
+            ]
+        if best_text and best_score < STRICT_MIN_SIMILARITY:
+            log.warning(f"=== [ШАБЛОН] {subsection_num}: текст отличается от эталона (совпадение {best_score:.2f}) ===")
+        return best_text
+
     def _postprocess_text(self, text: str) -> str:
         if not text:
             return ""
@@ -629,12 +777,11 @@ i – максимальная величина уклона пути в тыс�
         text = re.sub(r'\\text\{([^{}]+)\}', r'\1', text)
         text = text.replace('\\times', '×')
         text = text.replace('\\cdot', '·')
-        text = re.sub(r'\\frac\{([^{}]+)\}\{([^{}]+)\}', r'(\1) / (\2)', text)
+        text = re.sub(r'\\frac\{([^{}]+)\}\{([^{}]+)\}', r'(\1)/(\2)', text)
 
         return self._normalize_spaces(text)
 
     def _generate_section6(self, passport_data: dict, appendices_titles: list[str] | None) -> str:
-        """Раздел 6 — типовые пункты из утверждённых инструкций и перечень приложений, без LLM."""
         log.info("=== Раздел 6: ДОПОЛНИТЕЛЬНО (по шаблону) ===")
         meta = passport_data.get("meta") or {}
         company = str(meta.get("company_name") or "").strip()
@@ -657,6 +804,7 @@ i – максимальная величина уклона пути в тыс�
 
             if self._ref_sources is None:
                 self._ref_sources = self._select_reference_sources(passport_data)
+                self._core_facts = self._core_facts_text(passport_data)
 
             facts = self._extract_structured_facts(passport_data)
 

@@ -55,7 +55,6 @@ BRAKE_HEADER_STRUCTURE = [
 
 
 def _empty_table(headers: list[str], header_structure: list) -> dict:
-    """Таблица без данных — строка прочерков, как в эталонах: нумерация приложений не должна съезжать."""
     return {
         "headers": headers,
         "header_structure": header_structure,
@@ -69,7 +68,6 @@ def build_appendices(passport_data: dict[str, Any]) -> list[dict[str, Any]]:
     meta = passport_data.get("meta") or {}
 
     def subject(ending: str) -> str:
-        """Хвост названия, как в эталонах: «ООО «…», примыкающего к железнодорожной станции …»."""
         company = str(meta.get("company_name") or "").strip()
         station = str(meta.get("station_name") or "").strip()
         parts = [f" {company}" if company else ""]
@@ -77,7 +75,7 @@ def build_appendices(passport_data: dict[str, Any]) -> list[dict[str, Any]]:
             parts.append(f"{',' if company else ''} примыкающ{ending} к железнодорожной станции {station}")
         return "".join(parts)
 
-    # Приложение 1 - Схема: «План путей» из чертежей техпаспорта
+    # Приложение 1 - Схема
     appendices.append({
         "title": f"Схема железнодорожного пути необщего пользования{subject('его')}",
         "type": "image",
@@ -86,7 +84,6 @@ def build_appendices(passport_data: dict[str, Any]) -> list[dict[str, Any]]:
         "source_url": "images/appendix1_scheme.png",
     })
 
-    # Приложения 2–4 есть всегда: текст инструкции ссылается на них по номерам
     # Приложение 2 - Ведомость путей (с объединёнными заголовками)
     appendices.append({
         "title": f"Ведомость железнодорожного пути необщего пользования{subject('его')}",
@@ -111,7 +108,7 @@ def build_appendices(passport_data: dict[str, Any]) -> list[dict[str, Any]]:
         "table": _build_brake_norms(passport_data) or _empty_table(BRAKE_HEADERS, BRAKE_HEADER_STRUCTURE),
     })
 
-    # Приложение 5 - Продольный профиль: листы «Продольный профиль» из техпаспорта
+    # Приложение 5 - Продольный профиль
     appendices.append({
         "title": f"Продольный профиль железнодорожного пути необщего пользования{subject('его')}",
         "type": "image",
@@ -129,21 +126,22 @@ def build_appendices(passport_data: dict[str, Any]) -> list[dict[str, Any]]:
         "blocks": calc_data["blocks"] if calc_data else [],
     })
 
-    # Приложение 7 - Схема маршрута (в техпаспорте её нет)
-    appendices.append({
-        "title": f"Схема маршрута технологического прохода по железнодорожному пути необщего пользования{subject('ему')}",
-        "type": "image",
-        "orientation": "landscape",
-        "images": [],
-        "source_url": "images/appendix7_techpass.png",
-    })
+    # Приложение 7 - Схема маршрута
+    route_images = _drawings(passport_data, "route")
+    if route_images:
+        appendices.append({
+            "title": f"Схема маршрута технологического прохода по железнодорожному пути необщего пользования{subject('ему')}",
+            "type": "image",
+            "orientation": "landscape",
+            "images": route_images,
+            "source_url": "images/appendix7_techpass.png",
+        })
 
     log.info("Собрано приложений: %s", len(appendices))
     return appendices
 
 
 def _drawings(passport_data: dict, kind: str) -> list[dict]:
-    """Чертежи техпаспорта нужного вида (plan / profile), сохранённые document-service в MinIO."""
     return [
         {"bucket": d["bucket"], "object_key": d["object_key"]}
         for d in passport_data.get("drawings") or []
@@ -155,7 +153,6 @@ _PATH_NUM_RE = re.compile(r"^\d+[а-яa-z]?$", re.IGNORECASE)
 
 
 def _find_col(headers: list, *keywords: str) -> int | None:
-    """Индекс первой колонки, в заголовке которой есть любое из ключевых слов."""
     for idx, header in enumerate(headers):
         low = str(header).lower()
         if any(k in low for k in keywords):
@@ -167,7 +164,6 @@ CONDITIONAL_WAGON_M = 14.0
 
 
 def _conditional_wagons(useful_length: str) -> str:
-    """Вместимость в условных вагонах: полезная длина / 14 м, с округлением вниз."""
     try:
         meters = float(str(useful_length).replace(",", ".").replace(" ", ""))
     except ValueError:
@@ -196,7 +192,6 @@ def _build_track_registry(passport_data: dict) -> dict | None:
         is_lengths = ("длине путей" in title or ("полная" in headers_str and "полезная" in headers_str))
         is_rails = "тип рельсов" in title or "тип рельсов" in headers_str
 
-        # Порядок колонок в техпаспортах разный, поэтому ищем их по заголовкам
         num_col = _find_col(headers, "№") or 0
         from_col = _find_col(headers, "(от)", "от пикета")
         to_col = _find_col(headers, "(до)", "до пикета")
@@ -250,13 +245,15 @@ def _build_track_registry(passport_data: dict) -> dict | None:
 
     rows_out = []
     for path_num, data in sorted(tracks.items()):
+        from_label, to_label = data.get("from_label", "-"), data.get("to_label", "-")
+        plan = _slope_plan(passport_data, path_num, from_label, to_label, data.get("length_full_m", "-"))
         rows_out.append([
             data.get("path_number", "-"), data.get("specialization", "-"),
-            data.get("from_label", "-"), data.get("to_label", "-"),
+            from_label, to_label,
             data.get("length_full_m", "-"), data.get("length_useful_m", "-"),
             _conditional_wagons(data.get("length_useful_m", "-")), "-", "-",
-            # Уклон есть только на чертеже продольного профиля — без него не выдумываем
-            "-", str(data.get("slope", "-")), data.get("rail_type", "-"), "15", "нет",
+            plan["max_side"] if plan else "-", _fmt(plan["max_slope"]) if plan else "-",
+            data.get("rail_type", "-"), "15", "нет",
         ])
 
     return {
@@ -289,10 +286,8 @@ def _build_switch_registry(passport_data: dict) -> dict | None:
                 continue
             sw = switches.setdefault(num, {"number": num})
             kind = _cell(row, kind_col, "")
-            # «Ведомость стрелочных переводов»: вид и направление перевода
             if "ведомост" in title and kind:
                 sw["kind"] = kind
-            # «Верхнее строение на стрелочных переводах»: тип рельсов внутри типа перевода
             rail = re.search(r"[РP]\s?\d{2}", kind)
             if rail and "rail_type" not in sw:
                 sw["rail_type"] = rail.group(0).replace(" ", "")
@@ -344,13 +339,143 @@ def _extract_slope_for_path(passport_data: dict, path_num: str) -> float | None:
     return None
 
 
+AXIS_LENGTH_M = 3.5
+NORM_AXES = (4, 8, 12, 20, 24, 28)
+
+
+def _to_float(value) -> float | None:
+    try:
+        return float(str(value).replace(",", ".").replace(" ", ""))
+    except ValueError:
+        return None
+
+
+def _fmt(value: float, digits: int = 2) -> str:
+    text = f"{value:.{digits}f}"
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text.replace(".", ",")
+
+
+def _end_name(label: str) -> str:
+    if not _known(label):
+        return "-"
+    name = re.split(r"\s+пк", label, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+    return name[:1].upper() + name[1:]
+
+
+def _reliable_profile(profile: dict) -> bool:
+    segments = profile.get("segments") or []
+    if not segments:
+        return False
+    for segment in segments:
+        grade, length = segment.get("grade"), segment.get("length")
+        if grade is None or not length or abs(grade) > 60 or not 0 < length <= 2000:
+            return False
+        if profile.get("used_ocr") and any("Проверьте" in w for w in segment.get("warnings") or []):
+            return False
+    return True
+
+
+def _path_lengths(passport_data: dict) -> dict[str, float]:
+    lengths = {}
+    path_lengths = (passport_data.get("section_1_general_characteristics") or {}).get("1.6", {}).get("path_lengths", {})
+    for path in (path_lengths.get("data") or {}).get("paths") or []:
+        meters = _to_float(path.get("length_full_m"))
+        if meters:
+            lengths[str(path.get("path_number") or "").strip()] = meters
+    return lengths
+
+
+def _profile_owner(passport_data: dict, profile: dict) -> str | None:
+    paths = profile.get("paths") or []
+    if len(paths) <= 1:
+        return paths[0] if paths else None
+    total = sum(float(s.get("length") or 0) for s in profile.get("segments") or [])
+    lengths = _path_lengths(passport_data)
+    candidates = [(abs(math.log(total / lengths[p])), p) for p in paths if lengths.get(p) and total]
+    if not candidates:
+        return None
+    ratio, owner = min(candidates)
+    return owner if ratio <= math.log(1.5) else None
+
+
+def _profile_segments(passport_data: dict, path_num: str, length: str) -> tuple[list[tuple[float, float]], bool] | None:
+    for profile in passport_data.get("profiles") or []:
+        if _profile_owner(passport_data, profile) == path_num and _reliable_profile(profile):
+            return [(float(s["grade"]), float(s["length"])) for s in profile["segments"]], True
+    slope = _extract_slope_for_path(passport_data, path_num)
+    meters = _to_float(length)
+    if slope is not None and meters:
+        return [(slope, meters)], False
+    return None
+
+
+def _slope_plan(passport_data: dict, path_num: str, from_label: str, to_label: str, length: str) -> dict | None:
+    found = _profile_segments(passport_data, path_num, length)
+    if not found:
+        return None
+    segments, from_drawing = found
+    toward_end = sum(grade * meters for grade, meters in segments) >= 0
+    ordered = list(reversed(segments)) if toward_end else list(segments)
+    rows, cum_axes, cum_shoes = [], 0.0, 0.0
+    for grade, meters in ordered:
+        slope = abs(grade)
+        axes = meters / AXIS_LENGTH_M
+        shoes = axes * (4 * slope + 1) / 200 + 7 * axes / 200
+        cum_axes += axes
+        cum_shoes += shoes
+        rows.append({"slope": slope, "length": meters, "axes": axes, "cum_axes": cum_axes,
+                     "shoes": shoes, "cum_shoes": cum_shoes})
+    norms = []
+    for n in NORM_AXES:
+        if n > cum_axes and norms:
+            break
+        remaining, weighted = float(n), 0.0
+        for row in rows:
+            take = min(row["axes"], remaining)
+            weighted += take * row["slope"]
+            remaining -= take
+            if remaining <= 0:
+                break
+        covered = n - max(remaining, 0.0)
+        slope = weighted / covered if covered else rows[0]["slope"]
+        norms.append({"axes": n, "slope": slope, "shoes": calculate_brake_shoes(n, slope)})
+    steepest = max(segments, key=lambda s: abs(s[0]))
+    return {
+        "side": _end_name(to_label if toward_end else from_label),
+        "rows": rows,
+        "norms": norms,
+        "max_slope": abs(steepest[0]),
+        "max_side": _end_name(to_label if steepest[0] >= 0 else from_label),
+        "from_drawing": from_drawing,
+    }
+
+
+def _known(*values: str) -> bool:
+    return all(v and v != "-" for v in values)
+
+
+def _stretch_phrase(from_label: str, to_label: str, length: str, signs: bool = False) -> str:
+    sign = "знака " if signs else ""
+    parts = []
+    if _known(from_label, to_label):
+        parts.append(f"от {sign}{from_label} до {sign}{to_label}")
+    elif _known(from_label):
+        parts.append(f"от {sign}{from_label}")
+    elif _known(to_label):
+        parts.append(f"до {sign}{to_label}")
+    if _known(length):
+        parts.append(f"протяжённостью {length} м")
+    return ", ".join(parts)
+
+
 def _build_brake_norms(passport_data: dict) -> dict | None:
     """Приложение 4: complex-таблица с текстовыми блоками и rowspan."""
     tracks = _build_track_registry(passport_data)
     if not tracks:
         return None
 
-    DEFAULT_SLOPE = 1.0
     rows = []
     who_fixes = "Составитель поездов станции до отцепки локомотива в присутствии ответственного работника предприятия с докладом машинисту, ДСЦ"
     who_removes = "Составитель поездов станции после прицепки локомотива в присутствии ответственного работника предприятия с докладом машинисту, ДСЦ"
@@ -360,26 +485,28 @@ def _build_brake_norms(passport_data: dict) -> dict | None:
         from_label = track_row[2]
         to_label = track_row[3]
         length = track_row[4]
-        slope = _extract_slope_for_path(passport_data, path_num) or DEFAULT_SLOPE
+        plan = _slope_plan(passport_data, path_num, from_label, to_label, length)
 
-        track_desc = (
-            f"Путь № {path_num}\n"
-            f"Запрещается оставлять вагоны без локомотива на участках пути № {path_num}:\n"
-            f"- от {from_label} до {to_label}, протяжённостью {length} м."
-        )
+        stretch = _stretch_phrase(from_label, to_label, length)
+        track_desc = f"Путь № {path_num}\nЗапрещается оставлять вагоны без локомотива на участках пути № {path_num}"
+        track_desc += f":\n- {stretch}." if stretch else "."
         rows.append({"type": "text_block", "text": track_desc, "colspan": 7})
 
-        norms = []
-        for axes in (4, 8, 12, 20, 24, 28):
-            shoes = calculate_brake_shoes(axes, slope)
-            norms.append({"slope": str(slope), "shoes": str(shoes), "axes": str(axes)})
+        if plan is None:
+            norms = [{"slope": "-", "shoes": "-", "axes": "-"}]
+        else:
+            norms = [
+                {"slope": _fmt(n["slope"]), "shoes": str(n["shoes"]), "axes": str(n["axes"])}
+                for n in plan["norms"]
+            ]
 
         rows.append({
             "type": "norm_block",
-            "path_cell": {"text": f"Путь № {path_num}\n{from_label} – {to_label}", "rowspan": 6},
-            "side_cell": {"text": "Стр.132", "rowspan": 6},
-            "who_fixes_cell": {"text": who_fixes, "rowspan": 6},
-            "who_removes_cell": {"text": who_removes, "rowspan": 6},
+            "path_cell": {"text": f"Путь № {path_num}" + (f"\n{from_label} – {to_label}" if _known(from_label, to_label) else ""),
+                          "rowspan": len(norms)},
+            "side_cell": {"text": plan["side"] if plan else "-", "rowspan": len(norms)},
+            "who_fixes_cell": {"text": who_fixes, "rowspan": len(norms)},
+            "who_removes_cell": {"text": who_removes, "rowspan": len(norms)},
             "norms": norms,
         })
 
@@ -397,7 +524,6 @@ def _build_brake_norms(passport_data: dict) -> dict | None:
 
 def _build_brake_calculation(passport_data: dict) -> dict | None:
     tracks = _build_track_registry(passport_data)
-    DEFAULT_SLOPE = 1.0
     blocks = []
 
     if not tracks:
@@ -415,62 +541,48 @@ def _build_brake_calculation(passport_data: dict) -> dict | None:
         from_label = track_row[2]
         to_label = track_row[3]
         length = track_row[4]
-        slope = _extract_slope_for_path(passport_data, path_num) or DEFAULT_SLOPE
+        plan = _slope_plan(passport_data, path_num, from_label, to_label, length)
 
         blocks.append({"type": "heading", "text": f"Путь № {path_num}", "level": 2})
+        if _known(from_label, to_label):
+            blocks.append({"type": "text",
+                           "text": f"От знака {from_label} до знака {to_label}\n({from_label} – {to_label})"})
+        stretch = _stretch_phrase(from_label, to_label, length, signs=True)
         blocks.append({"type": "text",
-                       "text": f"От знака {from_label} до знака {to_label}\n({from_label} – {to_label})"})
+                       "text": f"Участок пути № {path_num}{' ' + stretch if stretch else ''}. Установка вагонов "
+                               f"в пределах границ участка производится в произвольном месте."})
+        if plan is None:
+            blocks.append({"type": "text",
+                           "text": "Уклоны участка в техническом паспорте не определены. Расчёт норм "
+                                   "закрепления выполняется по продольному профилю пути (Приложение 5)."})
+            continue
+        side = plan["side"] if plan["side"] != "-" else "места закрепления"
         blocks.append({"type": "text",
-                       "text": f"Участок пути № {path_num} от знака {from_label} до знака {to_label}, "
-                               f"протяжённостью {length} м. Установка вагонов в пределах границ участка "
-                               f"производится в произвольном месте."})
+                       "text": f"Результаты расчёта норм закрепления со стороны {side} сведены в таблицу:"})
+        rows = plan["rows"]
+        blocks.append({"type": "table", "table": {"headers": [], "rows": [
+            ["Уклоны, тыс."] + [_fmt(r["slope"]) for r in rows],
+            ["Расстояние, м"] + [_fmt(r["length"]) for r in rows],
+            ["Оси"] + [_fmt(r["axes"]) for r in rows],
+            ["∑ осей"] + [_fmt(r["cum_axes"]) for r in rows],
+            ["т/башмаки"] + [_fmt(r["shoes"]) for r in rows],
+            ["∑ т/б"] + [_fmt(r["cum_shoes"]) for r in rows],
+        ]}})
         blocks.append({"type": "text",
-                       "text": "Результаты расчёта норм закрепления со стороны стрелочного перевода сведены в таблицу:"})
-
-        # Таблица расчёта
-        table_headers = ["Уклоны, тыс.", "Расстояние, м", "Оси", "∑ осей", "т/башмаки", "∑ т/б"]
-        table_rows = []
-        cumulative_axes = 0
-        cumulative_shoes = 0.0
-        for axes in (4, 8, 12, 20, 24, 28):
-            shoes = calculate_brake_shoes(axes, slope)
-            cumulative_axes += axes
-            cumulative_shoes += shoes
-            table_rows.append([str(slope), "-", str(axes), str(cumulative_axes), str(shoes), f"{cumulative_shoes:.2f}"])
-
-        blocks.append({"type": "table", "table": {"headers": table_headers, "rows": table_rows}})
-
-        # Формулы расчёта (Обычный текст)
-        blocks.append({"type": "text", "text": "Расчёт норм закрепления со стороны стрелочного перевода:"})
-        if table_rows:
-            for row in table_rows:
-                slope_v, axes_v, shoes_v = row[0], row[2], row[4]
-                # Текстовая формула без LaTeX
-                formula = f"K = (N × (4i + 1)) / 200 + (7 × N) / 200 = ({axes_v} × (4 × {slope_v} + 1)) / 200 + (7 × {axes_v}) / 200 = {shoes_v} т/б;"
-                blocks.append({"type": "formula", "text": formula})
-
-        # Пропорции и расчёты (Обычный текст)
-        last_row = table_rows[-1]
-        last_axes = float(last_row[2])
-        last_shoes = float(last_row[4])
-
+                       "text": "Нормы закрепления групп вагонов рассчитаны по средневзвешенному уклону i "
+                               "под группой из N осей:"})
+        blocks.append({"type": "formula", "text": "K = (N × (4i + 1))/200 + (7 × N)/200"})
+        for norm in plan["norms"]:
+            n, i = norm["axes"], _fmt(norm["slope"])
+            blocks.append({"type": "formula",
+                           "text": f"K = ({n} × (4 × {i} + 1))/200 + (7 × {n})/200 = {norm['shoes']} т/б;"})
+        last = rows[-1]
         blocks.append({"type": "text",
-                       "text": f"На уклоне {slope} тыс. в сторону стрелочного перевода могут располагаться "
-                               f"{last_axes:.2f} оси, для которых требуется {last_shoes:.2f} тормозных башмака."})
-
-        blocks.append({"type": "text",
-                       "text": "Определим количество осей, удерживаемых одним тормозным башмаком, из следующей пропорции:"})
-        blocks.append({"type": "formula", "text": f"{last_axes:.2f} оси – {last_shoes:.2f} т/б"})
-        blocks.append({"type": "formula", "text": "X – 1 т/б"})
-        blocks.append({"type": "formula",
-                       "text": f"X = {last_axes:.2f} / {last_shoes:.2f} = {last_axes/last_shoes:.2f} оси."})
-
-        blocks.append({"type": "text",
-                       "text": "Определим количество осей, удерживаемых двумя тормозными башмаками, из следующей пропорции:"})
-        blocks.append({"type": "formula", "text": f"{last_axes:.2f} оси – {last_shoes:.2f} т/б"})
-        blocks.append({"type": "formula", "text": "X – 2 т/б"})
-        blocks.append({"type": "formula",
-                       "text": f"X = ({last_axes:.2f} × 2) / {last_shoes:.2f} = {last_axes*2/last_shoes:.2f} = "
-                               f"{round(last_axes*2/last_shoes)} оси."})
+                       "text": f"На участке могут располагаться {_fmt(last['cum_axes'])} оси, для их закрепления "
+                               f"требуется {_fmt(last['cum_shoes'])} т/б."})
+        if plan["from_drawing"]:
+            blocks.append({"type": "text",
+                           "text": "Уклоны и длины участков считаны с продольного профиля (Приложение 5) "
+                                   "автоматически и подлежат сверке с чертежом."})
 
     return {"blocks": blocks}

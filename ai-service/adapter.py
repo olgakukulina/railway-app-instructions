@@ -32,7 +32,7 @@ def _clean_ai_text(text: str) -> str:
             line,
             flags=re.IGNORECASE,
         ).strip()
-        line = re.sub(r"[\s:(,\-–—]*$", "", line).strip()
+        line = re.sub(r"[\s(,\-–—]*$", "", line).strip()
         if line:
             lines.append(line)
     cleaned = "\n".join(lines).strip()

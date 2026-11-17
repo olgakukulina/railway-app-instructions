@@ -68,7 +68,6 @@ def _convert_docx_to_pdf(docx_path: Path, out_dir: Path) -> Path | None:
 
 
 def _download_appendix_images(minio, payload: dict, tmp: Path) -> None:
-    """Чертежи приложений (images: [{bucket, object_key}]) → локальные файлы в appendix["image_paths"]."""
     for a_idx, appendix in enumerate(payload.get("appendices") or []):
         paths = []
         for i_idx, image in enumerate(appendix.get("images") or []):
@@ -103,8 +102,6 @@ def handle_generated(event: dict) -> None:
         docx_path = tmp / "instruction.docx"
         docx_path.write_bytes(docx_bytes)
 
-        # DOCX кладём всегда: gateway отдаёт его по /download?format=docx,
-        # находя рядом с PDF по тому же имени с другим расширением
         docx_key = build_result_object_key(task_id, "docx")
         upload_bytes(minio, RESULT_BUCKET, docx_key, docx_bytes, DOCX_CONTENT_TYPE)
         result_key = docx_key
