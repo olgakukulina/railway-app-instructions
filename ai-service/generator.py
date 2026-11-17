@@ -246,6 +246,7 @@ def local_generate(passport_data: dict[str, Any]) -> dict[str, Any]:
         "document_sections": document_sections,
         "appendices": appendices,
         "validation_errors": validation_errors,
+        "missing_data": ai.missing_data,
         "mode": "local_qwen",
     }
 

@@ -40,6 +40,7 @@ class Table:
     complex_rows: Optional[list[dict]] = None
     is_complex: bool = False
     numbered: bool = False
+    border_sz: int = 4
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], context: str) -> "Table":
@@ -82,6 +83,7 @@ class Table:
             complex_rows=complex_rows,
             is_complex=is_complex,
             numbered=bool(data.get("numbered", False)),
+            border_sz=int(data.get("border_sz", 4)),
         )
 
 
@@ -430,6 +432,31 @@ class InstructionDocxBuilder:
             run.bold = bold
 
     @staticmethod
+    def _set_table_borders(table, size: int) -> None:
+        tbl_pr = table._tbl.tblPr
+        borders = tbl_pr.find(qn("w:tblBorders"))
+        if borders is not None:
+            tbl_pr.remove(borders)
+        borders = OxmlElement("w:tblBorders")
+        for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+            elem = OxmlElement(f"w:{edge}")
+            elem.set(qn("w:val"), "single")
+            elem.set(qn("w:sz"), str(size))
+            elem.set(qn("w:space"), "0")
+            elem.set(qn("w:color"), "auto")
+            borders.append(elem)
+        InstructionDocxBuilder._insert_tbl_borders(tbl_pr, borders)
+
+    @staticmethod
+    def _insert_tbl_borders(tbl_pr, borders) -> None:
+        following = ("w:shd", "w:tblLayout", "w:tblCellMar", "w:tblLook", "w:tblCaption", "w:tblDescription")
+        anchor = next((el for el in tbl_pr if el.tag in {qn(t) for t in following}), None)
+        if anchor is None:
+            tbl_pr.append(borders)
+        else:
+            anchor.addprevious(borders)
+
+    @staticmethod
     def _clear_table_borders(table) -> None:
         tbl = table._tbl
         tbl_pr = tbl.tblPr if tbl.tblPr is not None else OxmlElement("w:tblPr")
@@ -446,7 +473,7 @@ class InstructionDocxBuilder:
             elem.set(qn("w:space"), "0")
             elem.set(qn("w:color"), "auto")
             borders.append(elem)
-        tbl_pr.append(borders)
+        InstructionDocxBuilder._insert_tbl_borders(tbl_pr, borders)
 
     def _page_break_after_table(self, table) -> None:
         from docx.text.paragraph import Paragraph
@@ -875,6 +902,7 @@ class InstructionDocxBuilder:
         table.style = "Table Grid"
         table.alignment = WD_TABLE_ALIGNMENT.CENTER
         table.autofit = False
+        self._set_table_borders(table, table_data.border_sz)
 
         section = self.document.sections[-1]
         usable_width = section.page_width - section.left_margin - section.right_margin

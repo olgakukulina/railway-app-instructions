@@ -54,6 +54,10 @@ BRAKE_HEADER_STRUCTURE = [
 ]
 
 
+REGISTRY_BORDER_SZ = 6
+NORMS_BORDER_SZ = 18
+
+
 def _empty_table(headers: list[str], header_structure: list) -> dict:
     return {
         "headers": headers,
@@ -89,7 +93,8 @@ def build_appendices(passport_data: dict[str, Any]) -> list[dict[str, Any]]:
         "title": f"Ведомость железнодорожного пути необщего пользования{subject('его')}",
         "type": "table",
         "orientation": "landscape",
-        "table": _build_track_registry(passport_data) or _empty_table(TRACK_HEADERS, TRACK_HEADER_STRUCTURE),
+        "table": {**(_build_track_registry(passport_data) or _empty_table(TRACK_HEADERS, TRACK_HEADER_STRUCTURE)),
+                  "border_sz": REGISTRY_BORDER_SZ},
     })
 
     # Приложение 3 - Ведомость стрелочных переводов
@@ -97,7 +102,8 @@ def build_appendices(passport_data: dict[str, Any]) -> list[dict[str, Any]]:
         "title": f"Ведомость стрелочных переводов железнодорожного пути необщего пользования{subject('его')}",
         "type": "table",
         "orientation": "landscape",
-        "table": _build_switch_registry(passport_data) or _empty_table(SWITCH_HEADERS, SWITCH_HEADER_STRUCTURE),
+        "table": {**(_build_switch_registry(passport_data) or _empty_table(SWITCH_HEADERS, SWITCH_HEADER_STRUCTURE)),
+                  "border_sz": REGISTRY_BORDER_SZ},
     })
 
     # Приложение 4 - Нормы закрепления (complex-таблица)
@@ -105,7 +111,8 @@ def build_appendices(passport_data: dict[str, Any]) -> list[dict[str, Any]]:
         "title": f"Порядок и нормы закрепления вагонов на железнодорожном пути необщего пользования{subject('ем')}",
         "type": "table",
         "orientation": "landscape",
-        "table": _build_brake_norms(passport_data) or _empty_table(BRAKE_HEADERS, BRAKE_HEADER_STRUCTURE),
+        "table": {**(_build_brake_norms(passport_data) or _empty_table(BRAKE_HEADERS, BRAKE_HEADER_STRUCTURE)),
+                  "border_sz": NORMS_BORDER_SZ},
     })
 
     # Приложение 5 - Продольный профиль

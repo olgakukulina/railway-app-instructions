@@ -26,7 +26,12 @@ STRICT_REFERENCE_MODE = os.getenv("STRICT_REFERENCE_MODE", "true").lower() in ("
 STRICT_MIN_SIMILARITY = 0.6
 EXACT_TITLE_MATCH = 0.75
 MAX_TEMPLATE_CHARS = 4000
-BLANK = "______"
+MAX_DROPPED_SHARE = 0.75
+UNFILLED_RE = re.compile(r"_{3,}|…|(?<!\.)\.\.\.(?!\.)|\(\s*\)")
+NAME_SLOT_RE = re.compile(
+    r"((?:пользования|станции|станцией|предприятия|владельца|владелец))\s+[«\"]?(?:_{3,}|…|\.\.\.)[»\"]?",
+    re.IGNORECASE,
+)
 STATIONS_FILE = os.getenv("REFERENCE_STATIONS_FILE", "./reference_docs/stations.json")
 MAX_TABLE_ROWS = 100
 MAX_FACTS_CHARS = 6000
@@ -248,6 +253,7 @@ class StationInstructionAI:
         self._ref_sources: list[str] | None = None
         self._used_templates: set[tuple[str, str]] = set()
         self._core_facts = ""
+        self.missing_data: list[dict] = []
 
         self.client = OpenAI(
             base_url=api_url,
@@ -688,11 +694,45 @@ i – максимальная величина уклона пути в тыс�
             if not result:
                 return ""
 
-            result = self._clean_text(result)
-            return self._postprocess_text(result)
+            result = self._postprocess_text(self._clean_text(result))
+            result, dropped = self._drop_unfilled_sentences(result)
+            if dropped:
+                log.info(f"=== {subsection_num}: удалено предложений с пропусками: {len(dropped)} ===")
+                self.missing_data += [{"subsection": subsection_num, "sentence": s} for s in dropped]
+            return result
         except Exception as e:
             log.exception(f"Ошибка генерации подраздела {subsection_num}: {e}")
             return ""
+
+    @staticmethod
+    def _drop_unfilled_sentences(text: str) -> tuple[str, list[str]]:
+        entries, dropped = [], []
+        for paragraph in text.split("\n"):
+            kept = []
+            for sentence in re.split(r"(?<=[.!?])\s+(?=[А-ЯЁA-Z0-9«\"-])", paragraph):
+                if not UNFILLED_RE.search(sentence):
+                    kept.append(sentence)
+                    continue
+                without_names = NAME_SLOT_RE.sub(r"\1", sentence)
+                if UNFILLED_RE.search(without_names):
+                    dropped.append(sentence)
+                else:
+                    kept.append(re.sub(r"\s+([,.;:])", r"\1", without_names))
+            entries.append(" ".join(kept).strip())
+
+        def list_item(value: str) -> bool:
+            return bool(value) and (value[0].islower() or value[0] in "-–•" or value[0].isdigit())
+
+        paragraphs = []
+        for i, entry in enumerate(entries):
+            if not entry:
+                continue
+            if entry.endswith(":") and i + 1 < len(entries) and not entries[i + 1]:
+                following = next((e for e in entries[i + 1:] if e), "")
+                if not list_item(following):
+                    continue
+            paragraphs.append(entry)
+        return "\n".join(paragraphs), dropped
 
     @staticmethod
     def _similarity(template: str, text: str) -> float:
@@ -711,7 +751,8 @@ i – максимальная величина уклона пути в тыс�
 - сохрани все предложения, их порядок и построение, слова и обороты; не добавляй новых предложений и не перефразируй;
 - многоточия «…» и «...» — скрытые данные: замени каждое значением из ДАННЫХ ИЗ ТЕХПАСПОРТА (номер пути, станция, предприятие, пикет, уклон, количество и т. п.);
 - стандартные значения (скорости движения, расстояния остановки и т. п.) бери из ТИПОВЫХ НОРМ, если в ДАННЫХ их нет;
-- если нужного значения нет ни в ДАННЫХ, ни в ТИПОВЫХ НОРМАХ — поставь «{BLANK}», ничего не выдумывай;
+- если нужного значения нет ни в ДАННЫХ, ни в ТИПОВЫХ НОРМАХ — поставь «______», ничего не выдумывай;
+- не подменяй один вид данных другим: код станции — не её название, количество — не номер пути, пикеты одного объекта — не пикеты другого; если подходящего значения нет — ставь «______»;
 - если предложение описывает то, чего по ДАННЫМ на этом пути точно нет (например, лишний грузовой фронт или стрелочный перевод), удали только это предложение;
 - номера приложений сверяй со списком ПРИЛОЖЕНИЯ;
 - выведи только текст подраздела, без заголовка и пояснений.
@@ -747,7 +788,6 @@ i – максимальная величина уклона пути в тыс�
                 break
             raw = response.choices[0].message.content or ""
             text = self._postprocess_text(self._clean_text(raw))
-            text = re.sub(r"…|(?<!\.)\.\.\.(?!\.)", BLANK, text)
             score = self._similarity(template, text)
             log.info(f"=== [ШАБЛОН] {subsection_num}: «{source}», совпадение {score:.2f}, попытка {attempt + 1} ===")
             if score > best_score:
@@ -757,11 +797,19 @@ i – максимальная величина уклона пути в тыс�
             messages += [
                 {"role": "assistant", "content": raw},
                 {"role": "user", "content": "Текст слишком отличается от ШАБЛОНА. Перепиши ШАБЛОН ещё раз дословно, "
-                                            "меняя только многоточия на данные или на «" + BLANK + "»."},
+                                            "меняя только многоточия на данные или на «______»."},
             ]
         if best_text and best_score < STRICT_MIN_SIMILARITY:
             log.warning(f"=== [ШАБЛОН] {subsection_num}: текст отличается от эталона (совпадение {best_score:.2f}) ===")
-        return best_text
+        cleaned, dropped = self._drop_unfilled_sentences(best_text)
+        if dropped and len(cleaned) < len(best_text) * (1 - MAX_DROPPED_SHARE):
+            log.warning(f"=== [ШАБЛОН] {subsection_num}: пропусков слишком много ({len(dropped)} предложений), "
+                        f"подраздел будет написан в обычном режиме ===")
+            return ""
+        if dropped:
+            log.info(f"=== [ШАБЛОН] {subsection_num}: удалено предложений с пропусками: {len(dropped)} ===")
+            self.missing_data += [{"subsection": subsection_num, "sentence": s} for s in dropped]
+        return cleaned
 
     def _postprocess_text(self, text: str) -> str:
         if not text:

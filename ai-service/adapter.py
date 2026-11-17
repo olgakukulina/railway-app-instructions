@@ -108,4 +108,5 @@ def to_assembler_document(
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "sections": sections,
         "appendices": appendices,
+        "missing_data": ai_result.get("missing_data") or [],
     }
