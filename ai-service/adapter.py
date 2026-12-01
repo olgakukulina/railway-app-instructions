@@ -163,8 +163,9 @@ def _with_source_tables(
     for item in appendices:
         if not isinstance(item, dict):
             continue
-        if item.get("type") == "table":
-            table = normalize_table(item.get("table"))
+        raw_table = item.get("table")
+        if item.get("type") == "table" and not (isinstance(raw_table, dict) and raw_table.get("complex")):
+            table = normalize_table(raw_table)
             if not table:
                 continue
             item = {**item, "table": table}

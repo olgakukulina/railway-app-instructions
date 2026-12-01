@@ -1,6 +1,6 @@
 """Самопроверка adapter.py: python test_adapter.py"""
 
-from adapter import _clean_ai_text, latex_to_text, normalize_table, strip_emphasis
+from adapter import _clean_ai_text, _with_source_tables, latex_to_text, normalize_table, strip_emphasis
 
 
 def test_latex_to_text():
@@ -29,6 +29,11 @@ def test_normalize_table():
     assert normalize_table({"headers": ["a", "b"], "rows": [["1", None, 3, 4], [], [None, ""], ["x"]]}) == {
         "headers": ["a", "b", "", ""], "rows": [["1", "", "3", "4"], ["x", "", "", ""]]}
     assert normalize_table({"headers": [], "rows": [[None]]}) is None
+
+
+def test_complex_table_is_preserved():
+    appendix = {"type": "table", "table": {"complex": True, "rows": [{"type": "text_block", "text": "Path"}]}}
+    assert _with_source_tables([appendix], []) == [appendix]
 
 
 if __name__ == "__main__":

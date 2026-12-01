@@ -362,8 +362,17 @@ public class TaskServiceImpl implements TaskService {
         int number = 0;
         for (JsonNode appendix : root.path("appendices")) {
             number++;
+            String title = "Приложение " + number + ". " + appendix.path("title").asText("");
             if ("table".equals(appendix.path("type").asText())) {
-                addTable(tables, "Приложение " + number + ". " + appendix.path("title").asText(""), appendix.path("table"));
+                addTable(tables, title, appendix.path("table"));
+            } else if ("complex".equals(appendix.path("type").asText())) {
+                for (JsonNode block : appendix.path("blocks")) {
+                    if ("heading".equals(block.path("type").asText())) {
+                        title = "Приложение " + number + ". " + block.path("text").asText("");
+                    } else if ("table".equals(block.path("type").asText())) {
+                        addTable(tables, title, block.path("table"));
+                    }
+                }
             }
         }
         return tables;
@@ -372,7 +381,19 @@ public class TaskServiceImpl implements TaskService {
     private static void addTable(List<TaskContentTable> tables, String title, JsonNode table) {
         List<List<String>> rows = new ArrayList<>();
         for (JsonNode row : table.path("rows")) {
-            rows.add(cells(row));
+            if (row.isArray()) {
+                rows.add(cells(row));
+            } else if ("text_block".equals(row.path("type").asText())) {
+                rows.add(List.of(row.path("text").asText("")));
+            } else if ("norm_block".equals(row.path("type").asText())) {
+                for (JsonNode norm : row.path("norms")) {
+                    rows.add(List.of(
+                            row.path("path_cell").path("text").asText(""), norm.path("slope").asText(""),
+                            row.path("side_cell").path("text").asText(""), norm.path("shoes").asText(""),
+                            norm.path("axes").asText(""), row.path("who_fixes_cell").path("text").asText(""),
+                            row.path("who_removes_cell").path("text").asText("")));
+                }
+            }
         }
         if (!rows.isEmpty()) {
             tables.add(new TaskContentTable(title.trim(), cells(table.path("headers")), rows));
