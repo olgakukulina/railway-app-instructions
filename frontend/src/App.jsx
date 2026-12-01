@@ -179,10 +179,10 @@ function AuthPage({ onAuthenticated }) {
     <main className="auth-page">
       <section className="auth-card">
         <div className="auth-brand">
-          <div className="brand-mark">РЖД</div>
+          <img src="/logo.jpg" alt="Логотип" className="brand-logo" />
           <div>
-            <strong>Авто Инструкция</strong>
-            <span>Генерация документов по техническим паспортам</span>
+            <strong>АСГИ</strong>
+            <span>Автоматизированная система генерации инструкций</span>
           </div>
         </div>
 
@@ -359,19 +359,19 @@ function UploadCard({ file, setFile }) {
 }
 
 function NewInstructionView({ onCreate }) {
-  const [station, setStation] = useState(STATIONS[0])
+  const [station, setStation] = useState('')
   const [file, setFile] = useState(null)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
 
   async function handleCreate() {
-    if (!file) return
+    if (!file || !station.trim()) return
 
     setSubmitting(true)
     setError('')
 
     try {
-      await onCreate({ station, file })
+      await onCreate({ station: station.trim(), file })
     } catch (requestError) {
       setError(requestError.message || 'Не удалось загрузить документ.')
       setSubmitting(false)
@@ -387,25 +387,28 @@ function NewInstructionView({ onCreate }) {
         <label className="field-label" htmlFor="station">
           Железнодорожная станция
         </label>
-        <select
+        <input
           id="station"
           className="select"
+          type="text"
+          list="station-options"
           value={station}
           onChange={(event) => setStation(event.target.value)}
-        >
+          placeholder="Начните вводить название станции"
+          autoComplete="off"
+        />
+        <datalist id="station-options">
           {STATIONS.map((item) => (
-            <option key={item} value={item}>{item}</option>
+            <option key={item} value={item} />
           ))}
-        </select>
+        </datalist>
 
         <UploadCard file={file} setFile={setFile} />
-
-        {error && <div className="form-error upload-error">{error}</div>}
 
         <button
           type="button"
           className="primary-button wide-button"
-          disabled={!file || submitting}
+          disabled={!file || !station.trim() || submitting}
           onClick={handleCreate}
         >
           {submitting ? 'Загружаем…' : 'Создать инструкцию'}
@@ -973,8 +976,8 @@ export default function App() {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-mark">РЖД</div>
-          <strong>Авто Инструкция</strong>
+          <img src="/logo.jpg" alt="Логотип" className="brand-logo" />
+          <strong>АСГИ</strong>
         </div>
 
         <button
