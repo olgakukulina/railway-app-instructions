@@ -203,8 +203,8 @@ export function createTask({ file, station }) {
   })
 }
 
-export function downloadTask(id) {
-  return apiRequest(`/v1/tasks/${encodeURIComponent(id)}/download`, {
+export function downloadTask(id, format = 'pdf') {
+  return apiRequest(`/v1/tasks/${encodeURIComponent(id)}/download?format=${format}`, {
     responseType: 'blob',
   })
 }

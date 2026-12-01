@@ -6,11 +6,21 @@ import json
 import logging
 import os
 import tempfile
+import time
 from pathlib import Path
 
 from app.messaging import base_event, connect_with_retry, consume_queue, publish_event
+from app.extraction.drawings import render_drawings
+from app.extraction.profiles import known_track_numbers, read_track_profiles
 from app.pipeline import parse_tech_passport
-from app.storage import build_parsed_object_key, create_minio_client, download_bytes, upload_json
+from app.storage import (
+    build_drawing_object_key,
+    build_parsed_object_key,
+    create_minio_client,
+    download_bytes,
+    upload_file,
+    upload_json,
+)
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -32,6 +42,38 @@ def _publish_status(event: dict) -> None:
         publish_event(channel, TASK_EXCHANGE, STATUS_RK, event)
     finally:
         connection.close()
+
+
+def _upload_drawings(minio, task_id: str, pdf_path: str, tmpdir: str) -> list[dict]:
+    try:
+        drawings = render_drawings(pdf_path, tmpdir)
+    except Exception:  # noqa: BLE001
+        log.exception("Drawing extraction failed taskId=%s", task_id)
+        return []
+    for drawing in drawings:
+        path = drawing.pop("path")
+        key = build_drawing_object_key(task_id, Path(path).name)
+        upload_file(minio, PARSED_BUCKET, key, path, "image/png")
+        drawing.update(bucket=PARSED_BUCKET, object_key=key)
+    log.info("Drawings taskId=%s: %s", task_id, [(d["kind"], d["page"]) for d in drawings])
+    return drawings
+
+
+def _read_profiles(task_id: str, pdf_path: str, parsed: dict) -> list[dict]:
+    pages = [d["page"] for d in parsed.get("drawings") or [] if d.get("kind") == "profile"]
+    if not pages:
+        return []
+    started = time.monotonic()
+    try:
+        profiles = read_track_profiles(pdf_path, pages, known_track_numbers(parsed))
+    except Exception:  # noqa: BLE001
+        log.exception("Profile reading failed taskId=%s", task_id)
+        return []
+    log.info(
+        "Profiles taskId=%s in %.0fs: %s", task_id, time.monotonic() - started,
+        [(p["page"], p["paths"], len(p["segments"]), p["used_ocr"]) for p in profiles],
+    )
+    return profiles
 
 
 def handle_task_created(event: dict) -> None:
@@ -57,6 +99,8 @@ def handle_task_created(event: dict) -> None:
         local_path = Path(tmpdir) / f"source{suffix}"
         local_path.write_bytes(file_bytes)
         parsed = parse_tech_passport(str(local_path), original_filename=original_name)
+        parsed["drawings"] = _upload_drawings(minio, task_id, str(local_path), tmpdir) if suffix == ".pdf" else []
+        parsed["profiles"] = _read_profiles(task_id, str(local_path), parsed)
 
     payload = json.dumps(parsed, ensure_ascii=False, indent=2).encode("utf-8")
     parsed_key = build_parsed_object_key(task_id)

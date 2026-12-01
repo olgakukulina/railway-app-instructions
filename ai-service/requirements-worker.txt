@@ -7,3 +7,4 @@ langchain-huggingface>=0.0.5
 langchain-qdrant>=0.0.2
 sentence-transformers>=2.2.0
 torch>=2.0.0
+python-docx>=1.1.0

@@ -32,7 +32,7 @@ def _clean_ai_text(text: str) -> str:
             line,
             flags=re.IGNORECASE,
         ).strip()
-        line = re.sub(r"[\s:(,\-–—]*$", "", line).strip()
+        line = re.sub(r"[\s(,\-–—]*$", "", line).strip()
         if line:
             lines.append(line)
     cleaned = "\n".join(lines).strip()
@@ -108,4 +108,5 @@ def to_assembler_document(
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "sections": sections,
         "appendices": appendices,
+        "missing_data": ai_result.get("missing_data") or [],
     }
