@@ -39,7 +39,7 @@ public class RabbitEventListener implements EventListener {
             case ParsingStartedEvent e ->
                     taskService.updateStatusToParsing(e.getTaskId());
             case ParsedEvent e ->
-                    taskService.markParsed(e.getTaskId(), e.getParsedContentObjectKey());
+                    taskService.markParsed(e.getTaskId(), e.getParsedContentObjectKey(), e.isSlopeReviewReady());
             case GeneratingStartedEvent e ->
                     taskService.updateStatusToGenerating(e.getTaskId());
             case GeneratedEvent e ->

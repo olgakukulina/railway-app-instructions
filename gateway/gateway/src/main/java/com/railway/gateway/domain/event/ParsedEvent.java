@@ -14,6 +14,8 @@ import java.util.UUID;
 public class ParsedEvent extends BaseEvent {
 
     private String parsedContentObjectKey;
+    private boolean prepareSlopes;
+    private boolean slopeReviewReady;
 
     public ParsedEvent(UUID taskId, String parsedContentObjectKey) {
         super("PARSED");

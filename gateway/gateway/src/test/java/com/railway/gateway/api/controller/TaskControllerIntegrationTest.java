@@ -38,6 +38,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -119,6 +120,44 @@ class TaskControllerIntegrationTest {
     }
 
     /* ==================== Создание задачи ==================== */
+
+    @Test
+    void shouldSaveReviewedSlopesAndStartGeneration() throws Exception {
+        String taskId = createTask(userAccessToken);
+        Task task = taskRepository.findById(UUID.fromString(taskId)).orElseThrow();
+        String key = "test/slopes/" + taskId + ".json";
+        byte[] parsed = objectMapper.writeValueAsBytes(objectMapper.readTree("""
+                {"slope_review":[{"pathNumber":"6","slope":1.5},{"pathNumber":"65","slope":null}]}
+                """));
+        minioService.upload(BucketType.PARSED_JSON, key, new ByteArrayInputStream(parsed), parsed.length,
+                MediaType.APPLICATION_JSON_VALUE);
+        task.setStatus(TaskStatus.PARSED);
+        task.setParsedContentObjectKey(key);
+        taskRepository.save(task);
+
+        String url = "/api/v1/tasks/{id}/slopes";
+        mockMvc.perform(get(url, taskId).header("Authorization", "Bearer " + userAccessToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].slope").value(1.5));
+        mockMvc.perform(put(url, taskId).header("Authorization", "Bearer " + otherUserAccessToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"6\":0,\"65\":null}"))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(put(url, taskId).header("Authorization", "Bearer " + userAccessToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"6\":-1,\"65\":null}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(put(url, taskId).header("Authorization", "Bearer " + userAccessToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"6\":0,\"65\":null}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("GENERATING"));
+        try (InputStream input = minioService.download(BucketType.PARSED_JSON, key)) {
+            var slopes = objectMapper.readTree(input).get("track_slopes");
+            assertThat(slopes.get("6").intValue()).isZero();
+            assertThat(slopes.has("65")).isFalse();
+        }
+        mockMvc.perform(put(url, taskId).header("Authorization", "Bearer " + userAccessToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"6\":2,\"65\":null}"))
+                .andExpect(status().isConflict());
+    }
 
     @Test
     void shouldCreateTaskSuccessfully() throws Exception {

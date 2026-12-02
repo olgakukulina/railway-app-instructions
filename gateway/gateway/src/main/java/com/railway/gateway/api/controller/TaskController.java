@@ -1,5 +1,6 @@
 package com.railway.gateway.api.controller;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.railway.gateway.api.dto.CreateTaskResponse;
 import com.railway.gateway.api.dto.ErrorResponse;
 import com.railway.gateway.api.dto.TaskContentRequest;
@@ -51,6 +52,17 @@ import java.util.UUID;
 public class TaskController {
 
     private final TaskService taskService;
+
+    @GetMapping("/{id}/slopes")
+    public JsonNode getTaskSlopes(@AuthenticationPrincipal SecurityUser user, @PathVariable UUID id) {
+        return taskService.getTaskSlopes(user.getId(), id);
+    }
+
+    @PutMapping("/{id}/slopes")
+    public TaskStatusResponse saveTaskSlopes(@AuthenticationPrincipal SecurityUser user, @PathVariable UUID id,
+                                             @RequestBody JsonNode slopes) {
+        return taskService.saveTaskSlopes(user.getId(), id, slopes);
+    }
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
@@ -161,8 +173,8 @@ public class TaskController {
     }
 
     @GetMapping("/{id}/download")
-    @Operation(summary = "Download generated instruction PDF",
-            description = "Download the final generated instruction as a PDF file. Task must be in COMPLETED status.")
+    @Operation(summary = "Download generated instruction PDF or DOCX",
+            description = "Download the final generated instruction as a PDF (default) or DOCX file. Task must be in COMPLETED status.")
     @ApiResponses(value = {
             @ApiResponse(responseCode = "200", description = "PDF file downloaded successfully",
                     content = @Content(mediaType = MediaType.APPLICATION_PDF_VALUE)),
@@ -178,14 +190,19 @@ public class TaskController {
     public ResponseEntity<Resource> downloadTask(
             @AuthenticationPrincipal SecurityUser securityUser,
             @Parameter(description = "Task ID", required = true, example = "550e8400-e29b-41d4-a716-446655440000", in = ParameterIn.PATH)
-            @PathVariable("id") UUID id) {
+            @PathVariable("id") UUID id,
+            @Parameter(description = "File format: pdf or docx", example = "pdf", in = ParameterIn.QUERY)
+            @RequestParam(value = "format", defaultValue = "pdf") String format) {
 
-        Resource resource = taskService.downloadTask(securityUser.getId(), id);
+        boolean docx = "docx".equalsIgnoreCase(format);
+        Resource resource = taskService.downloadTask(securityUser.getId(), id, docx ? "docx" : "pdf");
 
         return ResponseEntity.ok()
-                .contentType(MediaType.APPLICATION_PDF)
+                .contentType(docx
+                        ? MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+                        : MediaType.APPLICATION_PDF)
                 .header(HttpHeaders.CONTENT_DISPOSITION,
-                        "attachment; filename=\"station-instruction.pdf\"")
+                        "attachment; filename=\"station-instruction." + (docx ? "docx" : "pdf") + "\"")
                 .body(resource);
     }
 

@@ -7,7 +7,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.railway.gateway.api.dto.CreateTaskResponse;
 import com.railway.gateway.api.dto.TaskContentRequest;
 import com.railway.gateway.api.dto.TaskContentResponse;
-import com.railway.gateway.api.dto.TaskContentTable;
 import com.railway.gateway.api.dto.TaskDetailsResponse;
 import com.railway.gateway.api.dto.TaskPageResponse;
 import com.railway.gateway.api.dto.TaskStatusResponse;
@@ -39,6 +38,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
+import org.springframework.http.HttpStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -47,6 +47,7 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -223,8 +224,8 @@ public class TaskServiceImpl implements TaskService {
 
     @Override
     @Transactional(readOnly = true)
-    public Resource downloadTask(UUID userId, UUID taskId) {
-        log.info("Downloading task result: taskId={}, userId={}", taskId, userId);
+    public Resource downloadTask(UUID userId, UUID taskId, String format) {
+        log.info("Downloading task result: taskId={}, userId={}, format={}", taskId, userId, format);
 
         Task task = taskRepository.findByIdAndUserId(taskId, userId)
                 .orElseThrow(() -> new TaskNotFoundException(taskId, userId));
@@ -237,10 +238,13 @@ public class TaskServiceImpl implements TaskService {
             throw new ResultFileNotFoundException(taskId);
         }
 
+        String objectName = task.getResultMinioObjectName()
+                .replaceFirst("\\.[^./]+$", "." + format);
+
         try {
             InputStream inputStream = minioService.download(
                     BucketType.RESULT_DOCUMENTS,
-                    task.getResultMinioObjectName()
+                    objectName
             );
 
             log.info("Task result downloaded successfully: taskId={}, userId={}", taskId, userId);
@@ -291,8 +295,7 @@ public class TaskServiceImpl implements TaskService {
                     request.content(),
                     textOrEmpty(root, "station_name"),
                     textOrEmpty(root, "organization"),
-                    textOrEmpty(root, "region"),
-                    readTables(root)
+                    textOrEmpty(root, "region")
             );
         } catch (ObjectNotFoundException e) {
             throw new ResultFileNotFoundException(taskId, e);
@@ -341,71 +344,13 @@ public class TaskServiceImpl implements TaskService {
                     content,
                     textOrEmpty(root, "station_name"),
                     textOrEmpty(root, "organization"),
-                    textOrEmpty(root, "region"),
-                    readTables(root)
+                    textOrEmpty(root, "region")
             );
         } catch (ObjectNotFoundException e) {
             throw new ResultFileNotFoundException(task.getId(), e);
         } catch (IOException e) {
             throw new FileDownloadException(BucketType.GENERATED_JSON, key, e);
         }
-    }
-
-    /** sections[].tables + table-приложения; номер приложения считаем среди всех appendices, как assembler. */
-    private static List<TaskContentTable> readTables(JsonNode root) {
-        List<TaskContentTable> tables = new ArrayList<>();
-        for (JsonNode section : root.path("sections")) {
-            for (JsonNode table : section.path("tables")) {
-                addTable(tables, table.path("title").asText(""), table);
-            }
-        }
-        int number = 0;
-        for (JsonNode appendix : root.path("appendices")) {
-            number++;
-            String title = "Приложение " + number + ". " + appendix.path("title").asText("");
-            if ("table".equals(appendix.path("type").asText())) {
-                addTable(tables, title, appendix.path("table"));
-            } else if ("complex".equals(appendix.path("type").asText())) {
-                for (JsonNode block : appendix.path("blocks")) {
-                    if ("heading".equals(block.path("type").asText())) {
-                        title = "Приложение " + number + ". " + block.path("text").asText("");
-                    } else if ("table".equals(block.path("type").asText())) {
-                        addTable(tables, title, block.path("table"));
-                    }
-                }
-            }
-        }
-        return tables;
-    }
-
-    private static void addTable(List<TaskContentTable> tables, String title, JsonNode table) {
-        List<List<String>> rows = new ArrayList<>();
-        for (JsonNode row : table.path("rows")) {
-            if (row.isArray()) {
-                rows.add(cells(row));
-            } else if ("text_block".equals(row.path("type").asText())) {
-                rows.add(List.of(row.path("text").asText("")));
-            } else if ("norm_block".equals(row.path("type").asText())) {
-                for (JsonNode norm : row.path("norms")) {
-                    rows.add(List.of(
-                            row.path("path_cell").path("text").asText(""), norm.path("slope").asText(""),
-                            row.path("side_cell").path("text").asText(""), norm.path("shoes").asText(""),
-                            norm.path("axes").asText(""), row.path("who_fixes_cell").path("text").asText(""),
-                            row.path("who_removes_cell").path("text").asText("")));
-                }
-            }
-        }
-        if (!rows.isEmpty()) {
-            tables.add(new TaskContentTable(title.trim(), cells(table.path("headers")), rows));
-        }
-    }
-
-    private static List<String> cells(JsonNode array) {
-        List<String> cells = new ArrayList<>();
-        for (JsonNode cell : array) {
-            cells.add(cell.isNull() ? "" : cell.asText(""));
-        }
-        return cells;
     }
 
     private static String textOrEmpty(JsonNode root, String field) {
@@ -432,31 +377,113 @@ public class TaskServiceImpl implements TaskService {
 
     @Override
     @Transactional
-    public void markParsed(UUID taskId, String parsedContentObjectKey) {
-        Task task = taskRepository.findById(taskId).orElse(null);
+    public void markParsed(UUID taskId, String parsedContentObjectKey, boolean slopeReviewReady) {
+        Task task = taskRepository.findLockedById(taskId).orElse(null);
 
         if (task == null) {
             log.warn("Task not found for PARSED event: taskId={}", taskId);
             return;
         }
 
-        TaskStatus oldStatus = task.getStatus();
-        task.setStatus(TaskStatus.PARSED);
-        if (parsedContentObjectKey != null && !parsedContentObjectKey.isBlank()) {
-            task.setParsedContentObjectKey(parsedContentObjectKey);
+        if (task.getStatus() != TaskStatus.PARSING && task.getStatus() != TaskStatus.CREATED) {
+            return;
         }
-        taskRepository.save(task);
+        if (parsedContentObjectKey == null || parsedContentObjectKey.isBlank()) {
+            throw new IllegalArgumentException("parsedContentObjectKey is required");
+        }
+        if (slopeReviewReady) {
+            if (parsedContentObjectKey.equals(task.getParsedContentObjectKey())) {
+                task.setStatus(TaskStatus.PARSED);
+            }
+            return;
+        }
+        if (task.getParsedContentObjectKey() != null) {
+            return;
+        }
+        task.setStatus(TaskStatus.PARSING);
+        task.setParsedContentObjectKey(parsedContentObjectKey);
+        publishAiWork(task, true);
+    }
 
-        log.info("Task status updated: taskId={}, oldStatus={}, newStatus=PARSED", taskId, oldStatus);
-
-        // Запускаем следующий этап пайплайна: AI Service
-        ParsedEvent aiWorkEvent = new ParsedEvent(taskId, parsedContentObjectKey);
+    private void publishAiWork(Task task, boolean prepareSlopes) {
+        ParsedEvent aiWorkEvent = new ParsedEvent(task.getId(), task.getParsedContentObjectKey());
+        aiWorkEvent.setPrepareSlopes(prepareSlopes);
         eventPublisher.publishToDocumentExchange(
                 aiWorkEvent,
                 rabbitMqProperties.getRoutingKey().getAiAnalyze()
         );
-        log.info("Dispatched AI work: taskId={}, routingKey={}", taskId,
-                rabbitMqProperties.getRoutingKey().getAiAnalyze());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public JsonNode getTaskSlopes(UUID userId, UUID taskId) {
+        Task task = taskRepository.findByIdAndUserId(taskId, userId)
+                .orElseThrow(() -> new TaskNotFoundException(taskId, userId));
+        ObjectNode passport = readPassportForSlopeReview(task);
+        JsonNode saved = passport.path("track_slopes");
+        ArrayNode review = (ArrayNode) passport.get("slope_review");
+        if (saved.isObject()) {
+            for (JsonNode row : review) {
+                JsonNode value = saved.get(row.path("pathNumber").asText());
+                if (value != null) {
+                    ((ObjectNode) row).set("slope", value);
+                }
+            }
+        }
+        return review;
+    }
+
+    @Override
+    @Transactional
+    public TaskStatusResponse saveTaskSlopes(UUID userId, UUID taskId, JsonNode slopes) {
+        Task task = taskRepository.findLockedById(taskId)
+                .filter(row -> row.getUser().getId().equals(userId))
+                .orElseThrow(() -> new TaskNotFoundException(taskId, userId));
+        ObjectNode passport = readPassportForSlopeReview(task);
+        JsonNode review = passport.get("slope_review");
+        if (!slopes.isObject() || slopes.size() != review.size()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Передайте уклон для каждого пути или пустое значение.");
+        }
+        ObjectNode validated = objectMapper.createObjectNode();
+        for (JsonNode row : review) {
+            String path = row.path("pathNumber").asText();
+            JsonNode value = slopes.get(path);
+            if (value == null || (!value.isNull() && (!value.isNumber()
+                    || !Double.isFinite(value.doubleValue()) || value.doubleValue() < 0 || value.doubleValue() > 1000))) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Укажите величину уклона от 0 до 1000 ‰ или оставьте поле пустым.");
+            }
+            JsonNode detected = row.path("slope");
+            if (value.isNull() ? !detected.isNull() : !detected.isNumber()
+                    || value.doubleValue() != detected.doubleValue()) {
+                validated.set(path, value);
+            }
+        }
+        passport.set("track_slopes", validated);
+        String key = task.getParsedContentObjectKey();
+        try {
+            byte[] bytes = objectMapper.writeValueAsBytes(passport);
+            minioService.upload(BucketType.PARSED_JSON, key, new ByteArrayInputStream(bytes), bytes.length, "application/json");
+        } catch (IOException e) {
+            throw new FileUploadException(BucketType.PARSED_JSON, key, e);
+        }
+        task.setStatus(TaskStatus.GENERATING);
+        publishAiWork(task, false);
+        return taskMapper.toTaskStatusResponse(task);
+    }
+
+    private ObjectNode readPassportForSlopeReview(Task task) {
+        String key = task.getParsedContentObjectKey();
+        if (task.getStatus() != TaskStatus.PARSED || key == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Проверка уклонов недоступна на текущем этапе.");
+        }
+        try (InputStream input = minioService.download(BucketType.PARSED_JSON, key)) {
+            if (objectMapper.readTree(input) instanceof ObjectNode passport && passport.path("slope_review").isArray()) {
+                return passport;
+            }
+        } catch (IOException e) {
+            throw new FileDownloadException(BucketType.PARSED_JSON, key, e);
+        }
+        throw new ResponseStatusException(HttpStatus.CONFLICT, "Данные проверки уклонов отсутствуют.");
     }
 
     @Override

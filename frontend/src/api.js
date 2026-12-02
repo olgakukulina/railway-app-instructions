@@ -203,8 +203,8 @@ export function createTask({ file, station }) {
   })
 }
 
-export function downloadTask(id) {
-  return apiRequest(`/v1/tasks/${encodeURIComponent(id)}/download`, {
+export function downloadTask(id, format = 'pdf') {
+  return apiRequest(`/v1/tasks/${encodeURIComponent(id)}/download?format=${format}`, {
     responseType: 'blob',
   })
 }
@@ -217,6 +217,17 @@ export function deleteTask(id) {
 
 export function getTaskContent(id) {
   return apiRequest(`/v1/tasks/${encodeURIComponent(id)}/content`)
+}
+
+export function getTaskSlopes(id) {
+  return apiRequest(`/v1/tasks/${encodeURIComponent(id)}/slopes`)
+}
+
+export function saveTaskSlopes(id, slopes) {
+  return apiRequest(`/v1/tasks/${encodeURIComponent(id)}/slopes`, {
+    method: 'PUT',
+    body: JSON.stringify(slopes),
+  })
 }
 
 export function saveTaskContent(id, payload) {

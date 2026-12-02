@@ -103,6 +103,8 @@ services:
       context: ./document-service
       dockerfile: Dockerfile
     container_name: railway-document-service
+    volumes:
+      - ./document-service/app:/app/app
     environment:
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_USER: railway
@@ -129,6 +131,11 @@ services:
     volumes:
       - ./ai-service/ai_engine.py:/app/ai_engine.py
       - ./ai-service/generator.py:/app/generator.py
+      - ./ai-service/appendices_builder.py:/app/appendices_builder.py
+      - ./ai-service/adapter.py:/app/adapter.py
+      - ./ai-service/ingest_data.py:/app/ingest_data.py
+      - ./ai-service/reference_docs:/app/reference_docs
+      - hf_cache:/root/.cache/huggingface
     environment:
       AI_API_URL: ${AI_API_URL:-https://tokenwave.ru/v1}
       AI_API_KEY: ${AI_API_KEY:-sk-local-key}
@@ -162,6 +169,9 @@ services:
       context: ./assembler-service
       dockerfile: Dockerfile
     container_name: railway-assembler-service
+    volumes:
+      - ./assembler-service/docx_generator_v2.py:/app/docx_generator_v2.py
+      - ./assembler-service/worker.py:/app/worker.py
     environment:
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_USER: railway
@@ -199,6 +209,7 @@ volumes:
   rabbitmq_data:
   minio_data:
   qdrant_data:
+  hf_cache:
 
 networks:
   railway-network:

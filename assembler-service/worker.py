@@ -30,6 +30,7 @@ TASK_EXCHANGE = os.getenv("RABBITMQ_TASK_EXCHANGE", "task.exchange")
 STATUS_RK = os.getenv("RABBITMQ_STATUS_RK", "task.status")
 ASSEMBLE_QUEUE = os.getenv("RABBITMQ_ASSEMBLE_QUEUE", "assemble.document.queue")
 LIBREOFFICE = os.getenv("LIBREOFFICE_PATH", "soffice")
+DOCX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 
 def _publish_status(event: dict) -> None:
@@ -66,6 +67,19 @@ def _convert_docx_to_pdf(docx_path: Path, out_dir: Path) -> Path | None:
     return pdf_path
 
 
+def _download_appendix_images(minio, payload: dict, tmp: Path) -> None:
+    for a_idx, appendix in enumerate(payload.get("appendices") or []):
+        paths = []
+        for i_idx, image in enumerate(appendix.get("images") or []):
+            path = tmp / f"appendix{a_idx + 1}_{i_idx + 1}{Path(image['object_key']).suffix}"
+            try:
+                minio.fget_object(image["bucket"], image["object_key"], str(path))
+                paths.append(str(path))
+            except Exception:  # noqa: BLE001
+                log.exception("Appendix image download failed: %s", image)
+        appendix["image_paths"] = paths
+
+
 def handle_generated(event: dict) -> None:
     if event.get("eventType") != "GENERATED":
         log.warning("Skip unexpected eventType=%s", event.get("eventType"))
@@ -80,26 +94,22 @@ def handle_generated(event: dict) -> None:
 
     minio = create_minio_client()
     payload = download_json(minio, GENERATED_BUCKET, generated_key)
-    docx_bytes = generate_docx_bytes(payload)
 
     with tempfile.TemporaryDirectory(prefix="assemble_") as tmpdir:
         tmp = Path(tmpdir)
+        _download_appendix_images(minio, payload, tmp)
+        docx_bytes = generate_docx_bytes(payload)
         docx_path = tmp / "instruction.docx"
         docx_path.write_bytes(docx_bytes)
 
+        docx_key = build_result_object_key(task_id, "docx")
+        upload_bytes(minio, RESULT_BUCKET, docx_key, docx_bytes, DOCX_CONTENT_TYPE)
+        result_key = docx_key
+
         pdf_path = _convert_docx_to_pdf(docx_path, tmp)
         if pdf_path is not None:
-            result_bytes = pdf_path.read_bytes()
-            result_key = build_result_object_key(task_id, "pdf")
-            content_type = "application/pdf"
-        else:
-            result_bytes = docx_bytes
-            result_key = build_result_object_key(task_id, "docx")
-            content_type = (
-                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-            )
-
-        upload_bytes(minio, RESULT_BUCKET, result_key, result_bytes, content_type)
+            result_key = docx_key.rsplit(".", 1)[0] + ".pdf"
+            upload_bytes(minio, RESULT_BUCKET, result_key, pdf_path.read_bytes(), "application/pdf")
 
     _publish_status(
         base_event("COMPLETED", task_id, resultMinioObjectName=result_key)

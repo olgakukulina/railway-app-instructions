@@ -25,6 +25,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
 
@@ -150,6 +151,13 @@ public class GlobalExceptionHandler {
             InvalidTaskStatusException ex, HttpServletRequest request) {
         log.warn("Invalid task status: {}", ex.getMessage());
         return buildErrorResponse(HttpStatus.BAD_REQUEST, "Invalid Status", ex.getMessage(), request);
+    }
+
+    @ExceptionHandler(ResponseStatusException.class)
+    public ResponseEntity<ErrorResponse> handleResponseStatusException(
+            ResponseStatusException ex, HttpServletRequest request) {
+        HttpStatus status = HttpStatus.valueOf(ex.getStatusCode().value());
+        return buildErrorResponse(status, status.getReasonPhrase(), ex.getReason(), request);
     }
 
     @ExceptionHandler(Exception.class)

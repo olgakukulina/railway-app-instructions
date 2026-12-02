@@ -17,6 +17,12 @@ RUN apt-get update && apt-get install -y \
 # Проверяем, что LibreOffice установлен
 RUN which soffice && soffice --version || echo "LibreOffice not found"
 
+# Устанавливаем Tesseract
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    tesseract-ocr \
+    tesseract-ocr-rus \
+    && rm -rf /var/lib/apt/lists/*
+
 # Создаем рабочую директорию
 WORKDIR /app
 
