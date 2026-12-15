@@ -142,6 +142,7 @@ services:
       QWEN_MODEL_NAME: ${QWEN_MODEL_NAME:-muse-spark-1.3}
       USE_LOCAL_AI: ${USE_LOCAL_AI:-true}
       AI_MOCK: ${AI_MOCK:-false}
+      ALGORITHMIC_ONLY: ${ALGORITHMIC_ONLY:-false}
       DEBUG_NO_LLM: ${DEBUG_NO_LLM:-false}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_USER: railway

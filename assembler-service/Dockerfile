@@ -6,6 +6,7 @@ ENV LIBREOFFICE_PATH=/usr/bin/soffice
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libreoffice-writer \
     libreoffice-core \
+    libreoffice-math \
     fonts-dejavu \
     && rm -rf /var/lib/apt/lists/*
 

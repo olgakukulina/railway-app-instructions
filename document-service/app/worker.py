@@ -10,7 +10,8 @@ import time
 from pathlib import Path
 
 from app.messaging import base_event, connect_with_retry, consume_queue, publish_event
-from app.extraction.drawings import render_drawings
+from app.converters import ensure_docx
+from app.extraction.drawings import extract_docx_images, render_drawings
 from app.extraction.profiles import known_track_numbers, read_track_profiles
 from app.pipeline import parse_tech_passport
 from app.storage import (
@@ -59,6 +60,21 @@ def _upload_drawings(minio, task_id: str, pdf_path: str, tmpdir: str) -> list[di
     return drawings
 
 
+def _upload_embedded_images(minio, task_id: str, docx_path: str, tmpdir: str) -> list[dict]:
+    try:
+        drawings = extract_docx_images(docx_path, tmpdir)
+    except Exception:  # noqa: BLE001
+        log.exception("Embedded image extraction failed taskId=%s", task_id)
+        return []
+    for drawing in drawings:
+        path = drawing.pop("path")
+        key = build_drawing_object_key(task_id, Path(path).name)
+        upload_file(minio, PARSED_BUCKET, key, path, "image/png")
+        drawing.update(bucket=PARSED_BUCKET, object_key=key)
+    log.info("Embedded images taskId=%s: %s", task_id, [(d["kind"], d["page"]) for d in drawings])
+    return drawings
+
+
 def _read_profiles(task_id: str, pdf_path: str, parsed: dict) -> list[dict]:
     pages = [d["page"] for d in parsed.get("drawings") or [] if d.get("kind") == "profile"]
     if not pages:
@@ -98,9 +114,26 @@ def handle_task_created(event: dict) -> None:
     with tempfile.TemporaryDirectory(prefix="tp_worker_") as tmpdir:
         local_path = Path(tmpdir) / f"source{suffix}"
         local_path.write_bytes(file_bytes)
-        parsed = parse_tech_passport(str(local_path), original_filename=original_name)
-        parsed["drawings"] = _upload_drawings(minio, task_id, str(local_path), tmpdir) if suffix == ".pdf" else []
-        parsed["profiles"] = _read_profiles(task_id, str(local_path), parsed)
+        converted_docx = None
+        if suffix == ".doc":
+            converted_docx = ensure_docx(
+                str(local_path), workdir=str(Path(tmpdir) / "converted_docx")
+            )
+        parsed = parse_tech_passport(
+            str(local_path),
+            original_filename=original_name,
+            converted_docx_path=converted_docx,
+        )
+        if suffix == ".pdf":
+            parsed["drawings"] = _upload_drawings(minio, task_id, str(local_path), tmpdir)
+            parsed["profiles"] = _read_profiles(task_id, str(local_path), parsed)
+        elif suffix in (".doc", ".docx"):
+            source_docx = converted_docx or str(local_path)
+            parsed["drawings"] = _upload_embedded_images(minio, task_id, source_docx, tmpdir)
+            parsed["profiles"] = []
+        else:
+            parsed["drawings"] = []
+            parsed["profiles"] = []
 
     payload = json.dumps(parsed, ensure_ascii=False, indent=2).encode("utf-8")
     parsed_key = build_parsed_object_key(task_id)

@@ -578,11 +578,15 @@ def _build_brake_calculation(passport_data: dict) -> dict | None:
         blocks.append({"type": "text",
                        "text": "Нормы закрепления групп вагонов рассчитаны по средневзвешенному уклону i "
                                "под группой из N осей:"})
-        blocks.append({"type": "formula", "text": "K = (N × (4i + 1))/200 + (7 × N)/200"})
+        blocks.append({
+            "type": "formula",
+            "text": r"K = \frac{N \times (4i + 1)}{200} + \frac{7N}{200}",
+        })
         for norm in plan["norms"]:
             n, i = norm["axes"], _fmt(norm["slope"])
             blocks.append({"type": "formula",
-                           "text": f"K = ({n} × (4 × {i} + 1))/200 + (7 × {n})/200 = {norm['shoes']} т/б;"})
+                           "text": rf"K = \frac{{{n} \times (4 \times {i} + 1)}}{{200}} + "
+                                   rf"\frac{{7 \times {n}}}{{200}} = {norm['shoes']}\,\text{{т/б}};"})
         last = rows[-1]
         blocks.append({"type": "text",
                        "text": f"На участке могут располагаться {_fmt(last['cum_axes'])} оси, для их закрепления "
