@@ -25,8 +25,14 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=5 \
     CMD wget --no-verbose --tries=1 --spider http://localhost:8080/actuator/health/liveness || exit 1
 
 ENTRYPOINT ["java", \
-            "-XX:+UseZGC", \
-            "-XX:MaxRAMPercentage=75.0", \
+            "-XX:+UseSerialGC", \
+            "-XX:MaxRAMPercentage=60.0", \
+            "-XX:MinHeapFreeRatio=10", \
+            "-XX:MaxHeapFreeRatio=30", \
+            "-XX:MaxMetaspaceSize=128m", \
+            "-XX:ReservedCodeCacheSize=64m", \
+            "-Xss512k", \
+            "-XX:TieredStopAtLevel=1", \
             "-XX:+ExitOnOutOfMemoryError", \
             "-Djava.security.egd=file:/dev/./urandom", \
             "-jar", "app.jar"]
