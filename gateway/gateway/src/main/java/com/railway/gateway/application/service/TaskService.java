@@ -26,7 +26,11 @@ public interface TaskService {
 
     void deleteTask(UUID userId, UUID taskId);
 
-    Resource downloadTask(UUID userId, UUID taskId);
+    default Resource downloadTask(UUID userId, UUID taskId) {
+        return downloadTask(userId, taskId, "pdf");
+    }
+
+    Resource downloadTask(UUID userId, UUID taskId, String format);
 
     TaskContentResponse getTaskContent(UUID userId, UUID taskId);
 

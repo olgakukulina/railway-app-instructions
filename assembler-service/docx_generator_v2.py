@@ -20,6 +20,11 @@ _MD_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 _MD_ITALIC_RE = re.compile(r"(?<!\*)\*([^*\n]+)\*(?!\*)")
 _MD_HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.+)$")
 _MD_HR_RE = re.compile(r"^\s{0,3}([-*_])\1{2,}\s*$")
+_SUBSECTION_RE = re.compile(r"^(\d{1,2}\.\d{1,2})\.?\s+([А-ЯЁA-Z«].*?)\s*$")
+_FORMULA_RE = re.compile(r"^[A-ZА-ЯЁ]\s*=\s*[^=]*[\d×/+()]")
+_APPENDIX_REF_RE = re.compile(
+    r"\(?[Пп]риложени[еиямюх]{1,2}\s*№?\s*[1-7](?:\s*(?:,|и|–|-)\s*№?\s*[1-7])*(?!\d|\s*к\s)(?:\s+соответственно)?\)?"
+)
 
 
 class DocumentValidationError(ValueError):
@@ -34,6 +39,8 @@ class Table:
     header_structure: Optional[list[tuple[int, int, str]]] = None
     complex_rows: Optional[list[dict]] = None
     is_complex: bool = False
+    numbered: bool = False
+    border_sz: int = 4
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], context: str) -> "Table":
@@ -75,6 +82,8 @@ class Table:
             header_structure=data.get("header_structure"),
             complex_rows=complex_rows,
             is_complex=is_complex,
+            numbered=bool(data.get("numbered", False)),
+            border_sz=int(data.get("border_sz", 4)),
         )
 
 
@@ -96,6 +105,7 @@ class Appendix:
     table: Optional[Table] = None
     blocks: Optional[list[dict]] = None
     orientation: str = "portrait"
+    image_paths: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -159,7 +169,7 @@ class InstructionDocument:
             elif a_type == "complex":
                 blocks = a.get("blocks", [])
 
-            orientation = "landscape" if i + 1 in [1, 2, 3, 4, 5, 7] else "portrait"
+            orientation = a.get("orientation") or ("landscape" if i + 1 in [1, 2, 3, 4, 5, 7] else "portrait")
 
             appendices.append(
                 Appendix(
@@ -170,6 +180,7 @@ class InstructionDocument:
                     table=table_obj,
                     blocks=blocks,
                     orientation=orientation,
+                    image_paths=[str(p) for p in a.get("image_paths") or []],
                 )
             )
 
@@ -198,7 +209,7 @@ REGION_TEMPLATES: dict[str, dict[str, Any]] = {
         "font_name": "Times New Roman",
         "base_font_size": 14,
         "heading_font_size": 14,
-        "title_font_size": 16,
+        "title_font_size": 14,
         "accent_color": "000000",
         "title_prefix": [
             "ИНСТРУКЦИЯ ",
@@ -242,20 +253,29 @@ class InstructionDocxBuilder:
         self._add_header_footer()
         self._add_title_page()
         self._add_sections()
+        if self._is_gost:
+            self._add_signature_block()
+            self._add_approval_sheet()
         if self.data.appendices:
             self._add_appendices()
         return self.document
+
+    @property
+    def _is_gost(self) -> bool:
+        return isinstance(self.template["title_prefix"], list)
 
     def _setup_base_style(self) -> None:
         style = self.document.styles["Normal"]
         style.font.name = self.template["font_name"]
         style.font.size = Pt(self.template["base_font_size"])
+        style.paragraph_format.space_after = Pt(0)
         rpr = style.element.get_or_add_rPr()
         rfonts = rpr.find(qn("w:rFonts"))
         if rfonts is None:
             rfonts = OxmlElement("w:rFonts")
             rpr.append(rfonts)
-        rfonts.set(qn("w:eastAsia"), self.template["font_name"])
+        for attr in ("w:ascii", "w:hAnsi", "w:cs", "w:eastAsia"):
+            rfonts.set(qn(attr), self.template["font_name"])
         top_cm, bottom_cm, left_cm, right_cm = self.template["margins_cm"]
         section = self.document.sections[0]
         section.top_margin = Cm(top_cm)
@@ -272,10 +292,15 @@ class InstructionDocxBuilder:
             for run in header_p.runs:
                 run.font.size = Pt(9)
                 run.font.color.rgb = RGBColor.from_string("808080")
-        footer_text = self.template["footer_text"]
         footer_p = section.footer.paragraphs[0]
-        footer_p.alignment = WD_ALIGN_PARAGRAPH.RIGHT if not footer_text else WD_ALIGN_PARAGRAPH.CENTER
-        footer_p.text = f"{footer_text}  ·  стр. " if footer_text else ""
+        if self._is_gost:
+            section.different_first_page_header_footer = True
+            footer_p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+            self._add_page_number_field(footer_p)
+            return
+        footer_text = self.template["footer_text"]
+        footer_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        footer_p.text = f"{footer_text}  ·  стр. "
         for run in footer_p.runs:
             run.font.size = Pt(8)
             run.font.color.rgb = RGBColor.from_string("808080")
@@ -338,22 +363,23 @@ class InstructionDocxBuilder:
         )
         section = self.document.sections[0]
         usable_height = section.page_height - section.top_margin - section.bottom_margin - Cm(2.2)
+        approval_height = Cm(5)
         year_height = Cm(1.6)
-        title_height = usable_height - year_height
-        if int(title_height) < int(Cm(14)):
-            title_height = Cm(14)
-        table = self.document.add_table(rows=2, cols=1)
+        title_height = usable_height - approval_height - year_height
+        if int(title_height) < int(Cm(12)):
+            title_height = Cm(12)
+        table = self.document.add_table(rows=3, cols=1)
         table.alignment = WD_TABLE_ALIGNMENT.CENTER
         table.autofit = True
-        top_row, bottom_row = table.rows[0], table.rows[1]
-        top_row.height = title_height
-        top_row.height_rule = WD_ROW_HEIGHT_RULE.EXACTLY
-        bottom_row.height = year_height
-        bottom_row.height_rule = WD_ROW_HEIGHT_RULE.EXACTLY
+        approval_row, top_row, bottom_row = table.rows
+        for row, height in ((approval_row, approval_height), (top_row, title_height), (bottom_row, year_height)):
+            row.height = height
+            row.height_rule = WD_ROW_HEIGHT_RULE.EXACTLY
         top_cell, bottom_cell = top_row.cells[0], bottom_row.cells[0]
         top_cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
         bottom_cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.BOTTOM
         self._clear_table_borders(table)
+        self._fill_approval_block(approval_row.cells[0])
         top_cell.text = ""
         first_p = top_cell.paragraphs[0]
         first_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -373,15 +399,62 @@ class InstructionDocxBuilder:
         subj_run = subj_p.add_run(subject_line)
         subj_run.bold = True
         subj_run.font.size = Pt(self.template["title_font_size"])
-        gen_date = self._format_date(self.data.generated_at)
-        year = gen_date.split(".")[-1] if "." in gen_date else gen_date
         bottom_cell.text = ""
         year_p = bottom_cell.paragraphs[0]
         year_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        year_run = year_p.add_run(f"{year} г")
+        year_run = year_p.add_run(f"{self._year} г.")
         year_run.bold = True
         year_run.font.size = Pt(self.template["base_font_size"])
         self._page_break_after_table(table)
+
+    @property
+    def _year(self) -> str:
+        gen_date = self._format_date(self.data.generated_at)
+        return gen_date.split(".")[-1] if "." in gen_date else gen_date
+
+    @property
+    def _head_title(self) -> str:
+        return f"Руководитель {self.data.organization}" if self.data.organization else "Руководитель предприятия"
+
+    def _fill_approval_block(self, cell) -> None:
+        lines = [
+            ("УТВЕРЖДАЮ", True),
+            (self._head_title, False),
+            ("__________ / __________ /", False),
+            (f"«____» _______________ {self._year} г.", False),
+        ]
+        cell.text = ""
+        for idx, (text, bold) in enumerate(lines):
+            p = cell.paragraphs[0] if idx == 0 else cell.add_paragraph()
+            p.paragraph_format.left_indent = Cm(9)
+            p.paragraph_format.space_after = Pt(6 if idx == 0 else 2)
+            run = p.add_run(text)
+            run.bold = bold
+
+    @staticmethod
+    def _set_table_borders(table, size: int) -> None:
+        tbl_pr = table._tbl.tblPr
+        borders = tbl_pr.find(qn("w:tblBorders"))
+        if borders is not None:
+            tbl_pr.remove(borders)
+        borders = OxmlElement("w:tblBorders")
+        for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+            elem = OxmlElement(f"w:{edge}")
+            elem.set(qn("w:val"), "single")
+            elem.set(qn("w:sz"), str(size))
+            elem.set(qn("w:space"), "0")
+            elem.set(qn("w:color"), "auto")
+            borders.append(elem)
+        InstructionDocxBuilder._insert_tbl_borders(tbl_pr, borders)
+
+    @staticmethod
+    def _insert_tbl_borders(tbl_pr, borders) -> None:
+        following = ("w:shd", "w:tblLayout", "w:tblCellMar", "w:tblLook", "w:tblCaption", "w:tblDescription")
+        anchor = next((el for el in tbl_pr if el.tag in {qn(t) for t in following}), None)
+        if anchor is None:
+            tbl_pr.append(borders)
+        else:
+            anchor.addprevious(borders)
 
     @staticmethod
     def _clear_table_borders(table) -> None:
@@ -400,7 +473,7 @@ class InstructionDocxBuilder:
             elem.set(qn("w:space"), "0")
             elem.set(qn("w:color"), "auto")
             borders.append(elem)
-        tbl_pr.append(borders)
+        InstructionDocxBuilder._insert_tbl_borders(tbl_pr, borders)
 
     def _page_break_after_table(self, table) -> None:
         from docx.text.paragraph import Paragraph
@@ -445,12 +518,68 @@ class InstructionDocxBuilder:
             if not heading_prefix:
                 heading_run.font.color.rgb = accent
             heading.paragraph_format.space_before = Pt(18)
-            heading.paragraph_format.space_after = Pt(6)
+            heading.paragraph_format.space_after = Pt(12 if self._is_gost else 6)
             heading.paragraph_format.keep_with_next = True
             self._apply_line_spacing(heading.paragraph_format)
             self._add_section_body(section.text)
             for table in section.tables:
                 self._add_table(table)
+
+    def _add_plain_line(self, text: str = "", bold: bool = False, align=WD_ALIGN_PARAGRAPH.LEFT, space_before: int = 0):
+        p = self.document.add_paragraph()
+        p.alignment = align
+        p.paragraph_format.space_before = Pt(space_before)
+        p.paragraph_format.keep_with_next = True
+        if text:
+            run = p.add_run(text)
+            run.bold = bold
+        return p
+
+    def _add_signature_block(self) -> None:
+        self._add_plain_line(self._head_title, space_before=36)
+        self._add_plain_line(f"«____» _______________ {self._year} г.          _______________ / _______________ /")
+
+    def _add_approval_sheet(self) -> None:
+        station = self.data.station_name
+        subject = (f"{self.data.organization}, примыкающем к железнодорожной станции {station}"
+                   if self.data.organization else f"примыкающем к железнодорожной станции {station}")
+        self.document.add_page_break()
+        self._add_plain_line("Лист согласования", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+        self._add_plain_line(
+            "Инструкции о порядке обслуживания и организации движения на железнодорожном пути "
+            f"необщего пользования {subject}",
+            bold=True, align=WD_ALIGN_PARAGRAPH.CENTER,
+        )
+        self._add_plain_line("СОГЛАСОВАНО:", space_before=18)
+
+        positions = [
+            f"Инструктор по безопасности движения на железнодорожной станции {station}",
+            f"Начальник железнодорожной станции {station}",
+            "Начальник дистанции пути",
+            "Начальник эксплуатационного локомотивного депо",
+            "Начальник отдела организации работы станций и коммерческих операций "
+            "центра организации работы железнодорожных станций",
+            "Заместитель начальника агентства фирменного транспортного обслуживания",
+            "Ревизор по безопасности движения поездов",
+        ]
+        table = self.document.add_table(rows=len(positions), cols=2)
+        table.autofit = False
+        self._clear_table_borders(table)
+        widths = (Cm(10.5), Cm(6.5))
+        for column, width in zip(table.columns, widths):
+            column.width = width
+        for row, position in zip(table.rows, positions):
+            left, right = row.cells
+            left.width, right.width = widths
+            left.text = ""
+            left.paragraphs[0].add_run(position)
+            left.add_paragraph(f"«____» _______________ {self._year} г.")
+            right.text = ""
+            right.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.BOTTOM
+            right.paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.RIGHT
+            right.paragraphs[0].add_run("__________ / __________ /")
+            for cell in (left, right):
+                cell.paragraphs[-1].paragraph_format.space_after = Pt(14)
 
     def _add_section_body(self, text: str) -> None:
         if not text or not text.strip():
@@ -464,14 +593,32 @@ class InstructionDocxBuilder:
         if normalized.count("\n") < 2 and ("##" in normalized or "**" in normalized):
             normalized = re.sub(r"\s*(#{1,6}\s+)", r"\n\1", normalized)
             normalized = re.sub(r"\s+(\*\*\d)", r"\n\1", normalized)
+        subsection_title = None
         for raw_line in normalized.split("\n"):
             line = raw_line.strip()
             if not line or _MD_HR_RE.match(line):
                 continue
 
+            subsection = _SUBSECTION_RE.match(line)
+            if subsection and len(line) <= 200:
+                self._add_subsection_heading(line)
+                subsection_title = subsection.group(2)
+                continue
+            if subsection_title:
+                line = re.sub(
+                    rf"^(\d+\.\d+\.?\s*)?{re.escape(subsection_title)}[.:]?\s*", "", line, flags=re.IGNORECASE,
+                ).strip()
+                subsection_title = None
+                if not line:
+                    continue
+
             # Если остались старые теги формул, обрабатываем их
             if '\\[' in line and '\\]' in line:
                 self._add_mixed_line(line)
+                continue
+
+            if _FORMULA_RE.match(line) and len(line) <= 250:
+                self._add_formula(line)
                 continue
 
             heading = _MD_HEADING_RE.match(line)
@@ -502,14 +649,24 @@ class InstructionDocxBuilder:
                 if part.strip():
                     self._add_body_paragraph(part.strip())
 
+    def _add_subsection_heading(self, text: str) -> None:
+        p = self.document.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+        p.paragraph_format.first_line_indent = Cm(self.template["first_line_indent_cm"])
+        p.paragraph_format.space_before = Pt(12)
+        p.paragraph_format.keep_with_next = True
+        self._apply_line_spacing(p.paragraph_format)
+        run = p.add_run(_MD_BOLD_RE.sub(r"\1", text))
+        run.bold = True
+
     def _add_inline_heading(self, title: str, level: int = 2) -> None:
         title = _MD_BOLD_RE.sub(r"\1", title).strip()
         if not title:
             return
         p = self.document.add_paragraph()
-        p.alignment = WD_ALIGN_PARAGRAPH.LEFT
-        p.paragraph_format.space_before = Pt(10 if level <= 2 else 8)
-        p.paragraph_format.space_after = Pt(4)
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER if title.isupper() else WD_ALIGN_PARAGRAPH.LEFT
+        p.paragraph_format.space_before = Pt(12 if title.isupper() else 10 if level <= 2 else 8)
+        p.paragraph_format.space_after = Pt(6 if title.isupper() else 4)
         p.paragraph_format.first_line_indent = Cm(0)
         p.paragraph_format.keep_with_next = True
         self._apply_line_spacing(p.paragraph_format)
@@ -528,7 +685,7 @@ class InstructionDocxBuilder:
             return
         p = self.document.add_paragraph()
         p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-        p.paragraph_format.space_after = Pt(6)
+        p.paragraph_format.space_after = Pt(0 if self._is_gost else 6)
         indent_cm = self.template["first_line_indent_cm"]
         if indent_cm:
             p.paragraph_format.first_line_indent = Cm(indent_cm)
@@ -557,9 +714,20 @@ class InstructionDocxBuilder:
         pos = 0
         for match in _MD_ITALIC_RE.finditer(text):
             if match.start() > pos:
-                paragraph.add_run(text[pos:match.start()])
+                InstructionDocxBuilder._append_plain_runs(paragraph, text[pos:match.start()])
             run = paragraph.add_run(match.group(1))
             run.italic = True
+            pos = match.end()
+        if pos < len(text):
+            InstructionDocxBuilder._append_plain_runs(paragraph, text[pos:])
+
+    @staticmethod
+    def _append_plain_runs(paragraph, text: str) -> None:
+        pos = 0
+        for match in _APPENDIX_REF_RE.finditer(text):
+            if match.start() > pos:
+                paragraph.add_run(text[pos:match.start()])
+            paragraph.add_run(match.group(0)).italic = True
             pos = match.end()
         if pos < len(text):
             paragraph.add_run(text[pos:])
@@ -574,9 +742,6 @@ class InstructionDocxBuilder:
 
     def _add_appendices(self) -> None:
         for i, appendix in enumerate(self.data.appendices):
-            if i > 0:
-                self.document.add_page_break()
-
             section = self.document.add_section()
             if appendix.orientation == "landscape":
                 section.orientation = WD_ORIENT.LANDSCAPE
@@ -587,16 +752,15 @@ class InstructionDocxBuilder:
                 section.page_width = Cm(21.0)
                 section.page_height = Cm(29.7)
 
-            title_p = self.document.add_paragraph()
-            title_run = title_p.add_run(f"Приложение {i + 1}. {appendix.title}")
-            title_run.bold = True
-            title_p.paragraph_format.space_before = Pt(12)
+            self._add_appendix_title(i + 1, appendix.title)
 
             if appendix.type == "text" and appendix.text:
                 self._add_section_body(appendix.text)
+            elif appendix.type == "image" and appendix.image_paths:
+                self._add_appendix_images(appendix.image_paths)
             elif appendix.type == "image" and appendix.source_url:
                 note = self.document.add_paragraph()
-                note_run = note.add_run(f"[изображение: {appendix.source_url}]")
+                note_run = note.add_run("Чертёж в техпаспорте не найден — прилагается отдельно.")
                 note_run.italic = True
                 note_run.font.color.rgb = RGBColor.from_string("808080")
             elif appendix.type == "table" and appendix.table:
@@ -606,9 +770,49 @@ class InstructionDocxBuilder:
             else:
                 self.document.add_paragraph("(содержимое приложения недоступно)")
 
+    def _add_appendix_title(self, number: int, title: str) -> None:
+        if not self._is_gost:
+            p = self.document.add_paragraph()
+            run = p.add_run(f"Приложение {number}. {title}")
+            run.bold = True
+            p.paragraph_format.space_before = Pt(12)
+            return
+        label = self.document.add_paragraph()
+        label.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        label.add_run(f"Приложение {number}").italic = True
+        name = self.document.add_paragraph()
+        name.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        name.paragraph_format.space_before = Pt(6)
+        name.paragraph_format.space_after = Pt(12)
+        name.paragraph_format.keep_with_next = True
+        name.add_run(title).bold = True
+
+    def _add_appendix_images(self, paths: list[str]) -> None:
+        from docx.image.image import Image as DocxImage
+
+        section = self.document.sections[-1]
+        max_width = section.page_width - section.left_margin - section.right_margin
+        max_height = section.page_height - section.top_margin - section.bottom_margin - Cm(3.5)
+        for idx, path in enumerate(paths):
+            if idx > 0:
+                self.document.add_page_break()
+            image = DocxImage.from_file(path)
+            scale = min(max_width / image.px_width, max_height / image.px_height)
+            self.document.add_picture(path, width=int(image.px_width * scale), height=int(image.px_height * scale))
+            self.document.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+    def _add_formula(self, text: str, first: bool = True, last: bool = True) -> None:
+        p = self.document.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p.paragraph_format.first_line_indent = Cm(0)
+        p.paragraph_format.space_before = Pt(12 if first else 0)
+        p.paragraph_format.space_after = Pt(12 if last else 0)
+        self._apply_line_spacing(p.paragraph_format)
+        self._parse_and_add_math(p, text)
+
     def _add_complex_appendix(self, appendix) -> None:
         blocks = appendix.blocks or []
-        for block in blocks:
+        for idx, block in enumerate(blocks):
             block_type = block.get("type")
             if block_type == "heading":
                 p = self.document.add_paragraph()
@@ -621,10 +825,9 @@ class InstructionDocxBuilder:
                 p.paragraph_format.space_before = Pt(12)
                 p.paragraph_format.space_after = Pt(6)
             elif block_type == "formula":
-                p = self.document.add_paragraph()
-                p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                p.paragraph_format.space_after = Pt(4)
-                self._parse_and_add_math(p, block.get("text", ""))
+                first = idx == 0 or blocks[idx - 1].get("type") != "formula"
+                last = idx == len(blocks) - 1 or blocks[idx + 1].get("type") != "formula"
+                self._add_formula(block.get("text", ""), first, last)
             elif block_type == "text":
                 p = self.document.add_paragraph()
                 p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
@@ -653,14 +856,15 @@ class InstructionDocxBuilder:
         text = re.sub(r'\\text\{([^{}]+)\}', r'\1', text)
         text = text.replace('\\times', '×')
         text = text.replace('\\cdot', '·')
-        # \frac{A}{B} превращаем в (A) / (B)
-        text = re.sub(r'\\frac\{([^{}]+)\}\{([^{}]+)\}', r'(\1) / (\2)', text)
+        # \frac{A}{B} превращаем в (A)/(B)
+        text = re.sub(r'\\frac\{([^{}]+)\}\{([^{}]+)\}', r'(\1)/(\2)', text)
 
         text = re.sub(r'\s+', ' ', text).strip()
+        text = re.sub(r'\s*/\s*', '/', text)
 
         run = paragraph.add_run(text)
-        run.font.name = 'Times New Roman'
-        run.font.size = Pt(12)
+        run.font.name = self.template["font_name"]
+        run.font.size = Pt(self.template["base_font_size"])
 
     def _add_table(self, table_data: Table) -> None:
         shading = self.template["table_header_shading"]
@@ -675,9 +879,13 @@ class InstructionDocxBuilder:
             caption.paragraph_format.space_after = Pt(4)
             caption.paragraph_format.first_line_indent = Cm(0)
 
-        n_cols = len(table_data.headers) if table_data.headers else 7
+        if table_data.headers:
+            n_cols = len(table_data.headers)
+        else:
+            n_cols = 7 if table_data.is_complex else max(len(row) for row in table_data.rows)
         has_header = bool(table_data.headers)
-        header_row_count = 2 if table_data.header_structure else 1
+        header_row_count = (2 if table_data.header_structure else 1) if has_header else 0
+        number_row_count = 1 if has_header and table_data.numbered else 0
 
         if table_data.is_complex and table_data.complex_rows:
             total_data_rows = 0
@@ -689,16 +897,23 @@ class InstructionDocxBuilder:
         else:
             total_data_rows = len(table_data.rows)
 
-        n_rows = total_data_rows + header_row_count
+        n_rows = total_data_rows + header_row_count + number_row_count
         table = self.document.add_table(rows=n_rows, cols=n_cols)
         table.style = "Table Grid"
         table.alignment = WD_TABLE_ALIGNMENT.CENTER
         table.autofit = False
+        self._set_table_borders(table, table_data.border_sz)
 
-        section = self.document.sections[0]
+        section = self.document.sections[-1]
         usable_width = section.page_width - section.left_margin - section.right_margin
         col_width = int(usable_width) // max(n_cols, 1)
-        font_pt = 9 if n_cols >= 6 else 10
+        font_pt = 10 if n_cols >= 6 else 12
+        widths = [col_width] * n_cols
+        if not has_header and not table_data.is_complex and n_cols > 2:
+            label_width = int(Cm(3))
+            widths = [label_width] + [(int(usable_width) - label_width) // (n_cols - 1)] * (n_cols - 1)
+            for column, width in zip(table.columns, widths):
+                column.width = width
 
         row_offset = 0
         if has_header:
@@ -709,51 +924,36 @@ class InstructionDocxBuilder:
                           if rs == 1 and cs == 1]
 
                 col_idx = 0
+                sub_cols: list[int] = []
                 for rowspan, colspan, text in level1:
                     if rowspan == 2:
                         cell = table.cell(0, col_idx).merge(table.cell(1, col_idx))
                     else:
                         cell = table.cell(0, col_idx).merge(table.cell(0, col_idx + colspan - 1))
-                    cell.width = col_width
-                    p = cell.paragraphs[0]
-                    p.clear()
-                    run = p.add_run(text)
-                    run.bold = True
-                    run.font.size = Pt(font_pt)
-                    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                    if shading:
-                        run.font.color.rgb = RGBColor.from_string("FFFFFF")
-                        self._set_cell_shading(cell, shading)
+                        sub_cols.extend(range(col_idx, col_idx + colspan))
+                    self._fill_header_cell(cell, text, col_width * colspan, font_pt, shading)
                     col_idx += colspan
 
-                col_idx = 0
-                for rowspan, colspan, text in level2:
-                    cell = table.cell(1, col_idx)
-                    cell.width = col_width
-                    p = cell.paragraphs[0]
-                    p.clear()
-                    run = p.add_run(text)
-                    run.bold = True
-                    run.font.size = Pt(font_pt)
-                    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                    if shading:
-                        run.font.color.rgb = RGBColor.from_string("FFFFFF")
-                        self._set_cell_shading(cell, shading)
-                    col_idx += colspan
+                for (_, _, text), c in zip(level2, sub_cols):
+                    self._fill_header_cell(table.cell(1, c), text, col_width, font_pt, shading)
             else:
                 for c, header_text in enumerate(table_data.headers):
-                    cell = table.rows[0].cells[c]
-                    cell.width = col_width
+                    self._fill_header_cell(table.rows[0].cells[c], header_text, col_width, font_pt, shading)
+
+            if number_row_count:
+                for c in range(n_cols):
+                    cell = table.cell(header_row_count, c)
                     cell.text = ""
                     p = cell.paragraphs[0]
-                    run = p.add_run(header_text)
-                    run.bold = True
+                    run = p.add_run(str(c + 1))
                     run.font.size = Pt(font_pt)
                     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                    if shading:
-                        run.font.color.rgb = RGBColor.from_string("FFFFFF")
-                        self._set_cell_shading(cell, shading)
-            row_offset = header_row_count
+            row_offset = header_row_count + number_row_count
+            for r in range(row_offset):
+                tr_pr = table.rows[r]._tr.get_or_add_trPr()
+                tbl_header = OxmlElement("w:tblHeader")
+                tbl_header.set(qn("w:val"), "true")
+                tr_pr.append(tbl_header)
 
         if table_data.is_complex and table_data.complex_rows:
             self._add_complex_table_rows(table, table_data.complex_rows, row_offset, n_cols, col_width, font_pt)
@@ -761,12 +961,16 @@ class InstructionDocxBuilder:
             for r, row_values in enumerate(table_data.rows):
                 for c, value in enumerate(row_values):
                     cell = table.rows[r + row_offset].cells[c]
-                    cell.width = col_width
+                    cell.width = widths[c]
                     cell.text = ""
                     p = cell.paragraphs[0]
                     run = p.add_run(value)
                     run.font.size = Pt(font_pt)
                     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+        for row in table.rows:
+            for cell in row.cells:
+                cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
 
         spacer = self.document.add_paragraph()
         spacer.paragraph_format.space_after = Pt(6)
@@ -848,6 +1052,18 @@ class InstructionDocxBuilder:
                     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
                 current_row += num_norms
+
+    def _fill_header_cell(self, cell, text: str, width: int, font_pt: int, shading: Optional[str]) -> None:
+        cell.width = width
+        p = cell.paragraphs[0]
+        p.clear()
+        run = p.add_run(text)
+        run.bold = True
+        run.font.size = Pt(font_pt)
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        if shading:
+            run.font.color.rgb = RGBColor.from_string("FFFFFF")
+            self._set_cell_shading(cell, shading)
 
     @staticmethod
     def _set_cell_shading(cell, color_hex: str) -> None:

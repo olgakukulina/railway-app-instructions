@@ -38,6 +38,16 @@ def upload_json(client: Minio, bucket: str, object_key: str, data: bytes) -> str
     return object_key
 
 
+def upload_file(client: Minio, bucket: str, object_key: str, path: str, content_type: str) -> str:
+    client.fput_object(bucket, object_key, path, content_type=content_type)
+    return object_key
+
+
+def build_drawing_object_key(task_id: str, file_name: str) -> str:
+    now = datetime.now(timezone.utc)
+    return f"{now:%Y}/{now:%m}/{task_id}/drawings/{file_name}"
+
+
 def build_parsed_object_key(task_id: str) -> str:
     now = datetime.now(timezone.utc)
     return f"{now:%Y}/{now:%m}/{task_id}/parsed/{uuid4()}.json"

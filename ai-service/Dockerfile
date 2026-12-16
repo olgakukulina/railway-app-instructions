@@ -4,6 +4,8 @@ FROM python:3.11-slim
 ENV PYTHONUNBUFFERED=1
 WORKDIR /app
 
+RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+
 # Lightweight deps for Rabbit/MinIO worker (AI_MOCK=true by default).
 # For real GigaChat RAG install requirements.txt instead.
 COPY requirements-worker.txt .
