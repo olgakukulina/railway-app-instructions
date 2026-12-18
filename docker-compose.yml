@@ -7,7 +7,7 @@ services:
       POSTGRES_USER: railway
       POSTGRES_PASSWORD: railway_secret
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -26,8 +26,8 @@ services:
       RABBITMQ_DEFAULT_PASS: railway_secret
       RABBITMQ_DEFAULT_VHOST: /
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
     healthcheck:
@@ -39,19 +39,21 @@ services:
       - railway-network
 
   minio:
-    image: minio/minio:latest
+    image: railway-minio:${RAILWAY_IMAGE_TAG:-local}
+    build:
+      context: ./minio
     container_name: railway-minio
     environment:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin
     command: server /data --console-address ":9001"
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     volumes:
       - minio_data:/data
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:9000/minio/health/live"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -62,7 +64,7 @@ services:
     image: qdrant/qdrant:latest
     container_name: railway-qdrant
     ports:
-      - "6333:6333"
+      - "127.0.0.1:6333:6333"
     volumes:
       - qdrant_data:/qdrant/storage
     networks:
@@ -70,12 +72,13 @@ services:
     restart: unless-stopped
 
   gateway:
+    image: railway-gateway:${RAILWAY_IMAGE_TAG:-local}
     build:
       context: ./gateway
       dockerfile: Dockerfile
     container_name: railway-gateway
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     deploy:
       resources:
         limits:
@@ -108,6 +111,7 @@ services:
       - railway-network
 
   document-service:
+    image: railway-document-service:${RAILWAY_IMAGE_TAG:-local}
     build:
       context: ./document-service
       dockerfile: Dockerfile
@@ -133,9 +137,11 @@ services:
     restart: unless-stopped
 
   ai-service:
+    image: railway-ai-service:${RAILWAY_IMAGE_TAG:-local}
     build:
       context: ./ai-service
       dockerfile: Dockerfile
+      target: ${RAILWAY_AI_BUILD_TARGET:-rag}
     container_name: railway-ai-service
     volumes:
       - ./ai-service/ai_engine.py:/app/ai_engine.py
@@ -174,6 +180,7 @@ services:
     restart: unless-stopped
 
   assembler-service:
+    image: railway-assembler-service:${RAILWAY_IMAGE_TAG:-local}
     build:
       context: ./assembler-service
       dockerfile: Dockerfile
@@ -201,12 +208,13 @@ services:
     restart: unless-stopped
 
   frontend:
+    image: railway-frontend:${RAILWAY_IMAGE_TAG:-local}
     build:
       context: ./frontend
       dockerfile: Dockerfile
     container_name: railway-frontend
     ports:
-      - "5173:80"
+      - "127.0.0.1:5173:80"
     depends_on:
       gateway:
         condition: service_healthy

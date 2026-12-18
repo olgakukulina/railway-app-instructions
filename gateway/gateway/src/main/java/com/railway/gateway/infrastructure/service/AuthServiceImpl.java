@@ -109,7 +109,7 @@ public class AuthServiceImpl implements AuthService {
         log.info("Token refresh attempt");
 
         RefreshToken storedToken = refreshTokenRepository.findByToken(request.refreshToken())
-                .orElseThrow(() -> new RefreshTokenNotFoundException(request.refreshToken(), true));
+                .orElseThrow(RefreshTokenNotFoundException::new);
 
         if (storedToken.isRevoked()) {
             refreshTokenRepository.revokeAllUserTokens(storedToken.getUser().getId());
@@ -141,7 +141,7 @@ public class AuthServiceImpl implements AuthService {
         log.info("User logout attempt");
 
         RefreshToken storedToken = refreshTokenRepository.findByToken(refreshTokenValue)
-                .orElseThrow(() -> new RefreshTokenNotFoundException(refreshTokenValue, true));
+                .orElseThrow(RefreshTokenNotFoundException::new);
 
         storedToken.setRevoked(true);
         refreshTokenRepository.save(storedToken);

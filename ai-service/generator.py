@@ -7,7 +7,6 @@ import logging
 import os
 from typing import Any
 
-from ai_engine import StationInstructionAI
 from appendices_builder import build_appendices
 
 log = logging.getLogger(__name__)
@@ -204,6 +203,8 @@ def mock_generate(passport_data: dict[str, Any]) -> dict[str, Any]:
 
 
 def local_generate(passport_data: dict[str, Any]) -> dict[str, Any]:
+    from ai_engine import StationInstructionAI
+
     meta = passport_data.get("meta") or {}
     station_name = meta.get("station_name") or "Неизвестная станция"
 

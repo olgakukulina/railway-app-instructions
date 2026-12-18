@@ -28,6 +28,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.containers.RabbitMQContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.utility.DockerImageName;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -54,7 +55,8 @@ class TaskControllerIntegrationTest {
     static RabbitMQContainer rabbitMQContainer = new RabbitMQContainer("rabbitmq:3.13-management-alpine");
 
     @Container
-    static MinIOContainer minioContainer = new MinIOContainer("minio/minio:latest");
+    static MinIOContainer minioContainer = new MinIOContainer(
+            DockerImageName.parse("railway-minio:local").asCompatibleSubstituteFor("minio/minio"));
 
     @DynamicPropertySource
     static void configureProperties(DynamicPropertyRegistry registry) {

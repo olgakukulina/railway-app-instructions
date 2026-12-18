@@ -1,24 +1,15 @@
-# Базовый образ с Python
 FROM python:3.11-slim
 
-# Устанавливаем переменные окружения
 ENV PYTHONUNBUFFERED=1
 ENV LIBREOFFICE_PATH=/usr/bin/soffice
 ENV TMPDIR=/tmp
 
-# Устанавливаем LibreOffice
-RUN apt-get update && apt-get install -y \
-    libreoffice-core \
-    libreoffice-writer \
-    libreoffice-common \
-    && rm -rf /var/lib/apt/lists/* \
-    && apt-get clean
-
-# Проверяем, что LibreOffice установлен
-RUN which soffice && soffice --version || echo "LibreOffice not found"
-
-# Устанавливаем Tesseract
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    libreoffice-core-nogui \
+    libreoffice-writer-nogui \
+    libreoffice-math-nogui \
+    fonts-dejavu \
+    fonts-liberation \
     tesseract-ocr \
     tesseract-ocr-rus \
     && rm -rf /var/lib/apt/lists/*

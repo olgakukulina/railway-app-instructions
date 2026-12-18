@@ -228,6 +228,19 @@ class AuthControllerIntegrationTest {
     }
 
     @Test
+    void shouldNotReflectUnknownRefreshToken() throws Exception {
+        String body = objectMapper.writeValueAsString(new RefreshTokenRequest("unknown-refresh-token"));
+
+        for (String endpoint : new String[]{"/api/v1/auth/refresh", "/api/v1/auth/logout"}) {
+            mockMvc.perform(post(endpoint)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.detail").value("Refresh token not found"));
+        }
+    }
+
+    @Test
     void shouldLogoutSuccessfully() throws Exception {
         RegisterRequest registerRequest = new RegisterRequest(
                 "logoutuser", "logoutuser@railway.com", "securePassword123", "Logout", "User"

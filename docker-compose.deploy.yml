@@ -1,0 +1,78 @@
+services:
+  postgres:
+    image: railway-postgres:${RAILWAY_IMAGE_TAG:?release tag is required}
+    ports: !reset []
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${RAILWAY_POSTGRES_PASSWORD:?postgres password is required}
+
+  rabbitmq:
+    image: railway-rabbitmq:${RAILWAY_IMAGE_TAG:?release tag is required}
+    ports: !reset []
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_PASS: ${RAILWAY_RABBITMQ_PASSWORD:?rabbitmq password is required}
+
+  minio:
+    build: !reset null
+    ports: !reset []
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_PASSWORD: ${RAILWAY_MINIO_PASSWORD:?minio password is required}
+
+  qdrant:
+    image: railway-qdrant:${RAILWAY_IMAGE_TAG:?release tag is required}
+    ports: !reset []
+
+  gateway:
+    build: !reset null
+    ports: !reset []
+    restart: unless-stopped
+    environment:
+      SPRING_DATASOURCE_PASSWORD: ${RAILWAY_POSTGRES_PASSWORD:?postgres password is required}
+      SPRING_RABBITMQ_PASSWORD: ${RAILWAY_RABBITMQ_PASSWORD:?rabbitmq password is required}
+      RABBITMQ_PASSWORD: ${RAILWAY_RABBITMQ_PASSWORD:?rabbitmq password is required}
+      MINIO_SECRETKEY: ${RAILWAY_MINIO_PASSWORD:?minio password is required}
+      JWT_SECRET: ${RAILWAY_JWT_SECRET:?jwt secret is required}
+      MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health
+      MANAGEMENT_ENDPOINT_HEALTH_SHOW_DETAILS: never
+      MANAGEMENT_ENDPOINT_HEALTH_SHOW_COMPONENTS: never
+      SPRINGDOC_API_DOCS_ENABLED: "false"
+      SPRINGDOC_SWAGGER_UI_ENABLED: "false"
+      LOGGING_LEVEL_COM_RAILWAY_GATEWAY: INFO
+      LOGGING_LEVEL_ORG_SPRINGFRAMEWORK_AMQP: INFO
+      LOGGING_LEVEL_IO_MINIO: WARN
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8080/actuator/health"]
+
+  document-service:
+    build: !reset null
+    volumes: !reset []
+    environment: &worker-secrets
+      RABBITMQ_PASSWORD: ${RAILWAY_RABBITMQ_PASSWORD:?rabbitmq password is required}
+      MINIO_SECRET_KEY: ${RAILWAY_MINIO_PASSWORD:?minio password is required}
+
+  ai-service:
+    build: !reset null
+    volumes: !override
+      - hf_cache:/root/.cache/huggingface
+    environment:
+      <<: *worker-secrets
+      USE_LOCAL_AI: ${RAILWAY_USE_LOCAL_AI:-false}
+      AI_MOCK: "false"
+
+  assembler-service:
+    build: !reset null
+    volumes: !reset []
+    environment: *worker-secrets
+
+  frontend:
+    build: !reset null
+    ports: !override
+      - "127.0.0.1:5173:80"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1/"]
+      interval: 5s
+      timeout: 3s
+      retries: 5

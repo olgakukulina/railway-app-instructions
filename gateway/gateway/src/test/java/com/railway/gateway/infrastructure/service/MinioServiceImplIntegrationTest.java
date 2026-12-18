@@ -42,7 +42,8 @@ class MinioServiceImplIntegrationTest {
     static RabbitMQContainer rabbitMQContainer = new RabbitMQContainer("rabbitmq:3.13-management-alpine");
 
     @Container
-    static MinIOContainer minioContainer = new MinIOContainer(DockerImageName.parse("minio/minio:latest"));
+    static MinIOContainer minioContainer = new MinIOContainer(
+            DockerImageName.parse("railway-minio:local").asCompatibleSubstituteFor("minio/minio"));
 
     @DynamicPropertySource
     static void configureProperties(DynamicPropertyRegistry registry) {

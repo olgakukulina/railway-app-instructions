@@ -65,35 +65,35 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ErrorResponse> handleObjectNotFoundException(
             ObjectNotFoundException ex, HttpServletRequest request) {
         log.error("Object not found in MinIO: {}", ex.getMessage());
-        return buildErrorResponse(HttpStatus.NOT_FOUND, "Object Not Found", ex.getMessage(), request);
+        return buildErrorResponse(HttpStatus.NOT_FOUND, "Object Not Found", "Requested file was not found", request);
     }
 
     @ExceptionHandler(BucketNotFoundException.class)
     public ResponseEntity<ErrorResponse> handleBucketNotFoundException(
             BucketNotFoundException ex, HttpServletRequest request) {
         log.error("Bucket not found: {}", ex.getMessage());
-        return buildErrorResponse(HttpStatus.INTERNAL_SERVER_ERROR, "Storage Error", ex.getMessage(), request);
+        return internalError("Storage Error", request);
     }
 
     @ExceptionHandler(FileUploadException.class)
     public ResponseEntity<ErrorResponse> handleFileUploadException(
             FileUploadException ex, HttpServletRequest request) {
         log.error("File upload failed: {}", ex.getMessage(), ex);
-        return buildErrorResponse(HttpStatus.INTERNAL_SERVER_ERROR, "Upload Error", ex.getMessage(), request);
+        return internalError("Upload Error", request);
     }
 
     @ExceptionHandler(FileDownloadException.class)
     public ResponseEntity<ErrorResponse> handleFileDownloadException(
             FileDownloadException ex, HttpServletRequest request) {
         log.error("File download failed: {}", ex.getMessage(), ex);
-        return buildErrorResponse(HttpStatus.INTERNAL_SERVER_ERROR, "Download Error", ex.getMessage(), request);
+        return internalError("Download Error", request);
     }
 
     @ExceptionHandler(TaskOperationException.class)
     public ResponseEntity<ErrorResponse> handleTaskOperationException(
             TaskOperationException ex, HttpServletRequest request) {
         log.error("Task operation failed: {}", ex.getMessage(), ex);
-        return buildErrorResponse(HttpStatus.INTERNAL_SERVER_ERROR, "Task Operation Error", ex.getMessage(), request);
+        return internalError("Task Operation Error", request);
     }
 
     @ExceptionHandler(UsernameAlreadyExistsException.class)
@@ -156,7 +156,11 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ErrorResponse> handleGenericException(
             Exception ex, HttpServletRequest request) {
         log.error("Unexpected error: {}", ex.getMessage(), ex);
-        return buildErrorResponse(HttpStatus.INTERNAL_SERVER_ERROR, "Internal Server Error",
+        return internalError("Internal Server Error", request);
+    }
+
+    private ResponseEntity<ErrorResponse> internalError(String title, HttpServletRequest request) {
+        return buildErrorResponse(HttpStatus.INTERNAL_SERVER_ERROR, title,
                 "An unexpected error occurred. Please try again later.", request);
     }
 

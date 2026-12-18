@@ -4,12 +4,11 @@ ENV PYTHONUNBUFFERED=1
 ENV LIBREOFFICE_PATH=/usr/bin/soffice
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libreoffice-writer \
-    libreoffice-core \
+    libreoffice-core-nogui \
+    libreoffice-writer-nogui \
+    libreoffice-math-nogui \
     fonts-dejavu \
-    && rm -rf /var/lib/apt/lists/*
-
-RUN apt-get update && apt-get install -y --no-install-recommends fonts-liberation \
+    fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
