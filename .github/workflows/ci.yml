@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main, egor/cicd]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  gateway-tests:
+    name: Gateway integration tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: mvn --batch-mode --no-transfer-progress --file gateway/pom.xml -DfailIfNoTests=true test
+
+  docker-build:
+    name: Build Compose images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: docker compose config --quiet
+      - run: docker compose build
