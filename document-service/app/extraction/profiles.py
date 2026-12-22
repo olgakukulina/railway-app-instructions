@@ -40,6 +40,7 @@ class ProfileRow:
     grade: float | None
     left: float
     warnings: list[str] = field(default_factory=list)
+    box: tuple[float, float, float, float] | None = None
 
 
 def _parse_number(text: str) -> float:
@@ -222,9 +223,9 @@ def _extract_profiles(image: np.ndarray, words: list[Word], used_ocr: bool) -> l
         margin = int(row_height * .35)
         row_words = [w for w in words if top - margin <= w.cy <= bottom + margin and w.x > label.x + label.w and w.h < row_height * .6]
         numeric = [w for w in row_words if _number(w) is not None]
-        if len(xs) < 2 or (not numeric and not used_ocr):
+        if len(xs) < 2:
             continue
-        if used_ocr:
+        if used_ocr or not numeric:
             border = horizontal[max(0, top - 3):top + 4].max(axis=0)
             runs = np.split(np.flatnonzero(border), np.where(np.diff(np.flatnonzero(border)) > 8)[0] + 1)
             run = next((run for run in runs if len(run) and run[0] <= label.cx <= run[-1]), None)
@@ -277,7 +278,7 @@ def _extract_profiles(image: np.ndarray, words: list[Word], used_ocr: bool) -> l
                 warnings.append("Проверьте фактический уклон")
             if length is None or uncertain_length:
                 warnings.append("Проверьте длину")
-            rows.append(ProfileRow(length, grade, float(left), warnings))
+            rows.append(ProfileRow(length, grade, float(left), warnings, (left, top, right, bottom)))
         outside_grades = [w for w in row_words if top - margin <= w.cy < top and _number(w) is not None]
         outside_lengths = [w for w in row_words if bottom < w.cy <= bottom + margin and _number(w) is not None]
         for grade_word in outside_grades:
@@ -291,27 +292,41 @@ def _extract_profiles(image: np.ndarray, words: list[Word], used_ocr: bool) -> l
                 continue
             grade = _number(grade_word)
             warnings = [] if grade == 0 else [f"Считан уклон {grade:g} промилле; знак не определён"]
-            rows.append(ProfileRow(_number(candidates[0]), 0.0 if grade == 0 else None, float(boundary), warnings))
+            box = (grade_word.x, grade_word.y, grade_word.x + grade_word.w, grade_word.y + grade_word.h)
+            rows.append(ProfileRow(_number(candidates[0]), 0.0 if grade == 0 else None, float(boundary), warnings, box))
         rows.sort(key=lambda row: row.left)
         if rows:
             profiles.append(rows)
     return profiles
 
 
-def _deskew(image: np.ndarray) -> np.ndarray:
+def _deskew(image: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     height, width = image.shape[:2]
     small = cv2.resize(image, None, fx=min(1, 2000 / width), fy=min(1, 2000 / width))
     edges = cv2.Canny(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), 80, 180)
     lines = cv2.HoughLinesP(edges, 1, np.pi / 1800, 80, minLineLength=small.shape[1] // 6, maxLineGap=10)
     if lines is None:
-        return image
+        return image, np.eye(2, 3)
     angles = [math.degrees(math.atan2(int(y2 - y1), int(x2 - x1))) for x1, y1, x2, y2 in lines.reshape(-1, 4)]
     angles = [angle for angle in angles if abs(angle) < 4]
     angle = float(np.median(angles)) if angles else 0
     if abs(angle) < .08:
-        return image
+        return image, np.eye(2, 3)
     matrix = cv2.getRotationMatrix2D((width / 2, height / 2), angle, 1)
-    return cv2.warpAffine(image, matrix, (width, height), borderValue=(255, 255, 255))
+    return cv2.warpAffine(image, matrix, (width, height), borderValue=(255, 255, 255)), cv2.invertAffineTransform(matrix)
+
+
+def _drawing_box(box, width, height, rotation, inverse):
+    if box is None:
+        return None
+    left, top, right, bottom = box
+    points = []
+    for x, y in ((left, top), (right, top), (right, bottom), (left, bottom)):
+        u, v = (inverse @ [x, y, 1]) / [width, height]
+        # Undo OCR rotation to match the PNG rendered from the original page.
+        points.append({0: (u, v), 90: (v, 1 - u), 180: (1 - u, 1 - v), 270: (1 - v, u)}[rotation])
+    xs, ys = zip(*points)
+    return [float(np.clip(value, 0, 1)) for value in (min(xs), min(ys), max(xs), max(ys))]
 
 
 def _page_text(words: list[Word]) -> str:
@@ -384,21 +399,24 @@ def read_profile_page(pdf_path: str, page_number: int) -> dict:
         image = cv2.cvtColor(np.array(rendered), cv2.COLOR_RGB2BGR)
         words = _pdf_words(page, scale)
     used_ocr = not _labels(words)
+    rotation, inverse = 0, np.eye(2, 3)
     if used_ocr:
         orientation = _tesseract(image, ["--psm", "0"])
         match = re.search(r"Rotate: (\d+)", orientation)
         rotation = int(match[1]) if match else 0
         if rotation:
             image = np.rot90(image, -(rotation // 90)).copy()
-        image = _deskew(image)
+        image, inverse = _deskew(image)
         words = _ocr_words(image)
     profiles = _extract_profiles(image, words, used_ocr)
+    height, width = image.shape[:2]
     return {
         "page": page_number,
         "used_ocr": used_ocr,
         "text": _page_text(words),
         "profiles": [
-            [{"grade": r.grade, "length": r.length, "warnings": r.warnings} for r in rows]
+            [{"grade": r.grade, "length": r.length, "warnings": r.warnings,
+              "box": _drawing_box(r.box, width, height, rotation, inverse)} for r in rows]
             for rows in profiles
         ],
     }

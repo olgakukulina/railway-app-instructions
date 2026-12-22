@@ -38,6 +38,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -119,6 +120,78 @@ class TaskControllerIntegrationTest {
     }
 
     /* ==================== Создание задачи ==================== */
+
+    @Test
+    void shouldPreviewOnlyOwnedDrawingsDuringReview() throws Exception {
+        String id = createTask(userAccessToken);
+        Task task = taskRepository.findById(UUID.fromString(id)).orElseThrow();
+        String key = "test/slopes/" + id + ".json";
+        String imageKey = "2026/12/" + id + "/drawings/profile_p8.png";
+        byte[] image = {1, 2, 3};
+        byte[] parsed = """
+                {"slope_review":[],"drawings":[{"kind":"profile","page":8,"object_key":"%s"}]}
+                """.formatted(imageKey).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        minioService.upload(BucketType.PARSED_JSON, imageKey, new ByteArrayInputStream(image), image.length, "image/png");
+        minioService.upload(BucketType.PARSED_JSON, key, new ByteArrayInputStream(parsed), parsed.length, "application/json");
+        task.setStatus(TaskStatus.PARSED);
+        task.setParsedContentObjectKey(key);
+        taskRepository.save(task);
+        String url = "/api/v1/tasks/{id}/slopes/drawings";
+        String owner = "Bearer " + userAccessToken;
+        mockMvc.perform(get(url, id).header("Authorization", owner))
+                .andExpect(jsonPath("$[0].page").value(8))
+                .andExpect(jsonPath("$[0].object_key").doesNotExist())
+                .andExpect(jsonPath("$[1].kind").value("source"));
+        var result = mockMvc.perform(get(url + "/8", id).header("Authorization", owner))
+                .andExpect(status().isOk()).andExpect(header().string("Content-Type", "image/png")).andReturn();
+        assertThat(result.getResponse().getContentAsByteArray()).isEqualTo(image);
+        mockMvc.perform(get(url + "/0", id).header("Authorization", owner))
+                .andExpect(status().isOk()).andExpect(header().string("Content-Type", "application/pdf"));
+        mockMvc.perform(get(url + "/8", id).header("Authorization", "Bearer " + otherUserAccessToken))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get(url + "/7", id).header("Authorization", owner)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void shouldSaveReviewedSlopesAndStartGeneration() throws Exception {
+        String taskId = createTask(userAccessToken);
+        Task task = taskRepository.findById(UUID.fromString(taskId)).orElseThrow();
+        String key = "test/slopes/" + taskId + ".json";
+        byte[] parsed = objectMapper.writeValueAsBytes(objectMapper.readTree("""
+                {"slope_review":[{"pathNumber":"6","slope":1.5},{"pathNumber":"65","slope":null},
+                    {"pathNumber":"66","id":"segment:0:0","page":13,"slope":null}]}
+                """));
+        minioService.upload(BucketType.PARSED_JSON, key, new ByteArrayInputStream(parsed), parsed.length,
+                MediaType.APPLICATION_JSON_VALUE);
+        task.setStatus(TaskStatus.PARSED);
+        task.setParsedContentObjectKey(key);
+        taskRepository.save(task);
+
+        String url = "/api/v1/tasks/{id}/slopes";
+        mockMvc.perform(get(url, taskId).header("Authorization", "Bearer " + userAccessToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].slope").value(1.5));
+        mockMvc.perform(put(url, taskId).header("Authorization", "Bearer " + otherUserAccessToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"6\":0,\"65\":null,\"segment:0:0\":-2.5}"))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(put(url, taskId).header("Authorization", "Bearer " + userAccessToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"6\":-1,\"65\":null,\"segment:0:0\":-2.5}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(put(url, taskId).header("Authorization", "Bearer " + userAccessToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"6\":0,\"65\":null,\"segment:0:0\":-2.5}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("GENERATING"));
+        try (InputStream input = minioService.download(BucketType.PARSED_JSON, key)) {
+            var stored = objectMapper.readTree(input);
+            var slopes = stored.get("track_slopes");
+            assertThat(slopes.get("6").intValue()).isZero();
+            assertThat(slopes.has("65")).isFalse();
+            assertThat(stored.path("segment_slopes").path("segment:0:0").doubleValue()).isEqualTo(-2.5);
+        }
+        mockMvc.perform(put(url, taskId).header("Authorization", "Bearer " + userAccessToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"6\":2,\"65\":null}"))
+                .andExpect(status().isConflict());
+    }
 
     @Test
     void shouldCreateTaskSuccessfully() throws Exception {

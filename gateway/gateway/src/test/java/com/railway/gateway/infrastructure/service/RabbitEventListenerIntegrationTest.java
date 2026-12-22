@@ -116,10 +116,19 @@ class RabbitEventListenerIntegrationTest {
     }
 
     @Test
-    void shouldHandleParsedEvent() {
+    void shouldWaitForSlopeReviewPreparationBeforeMarkingParsed() {
         ParsedEvent event = new ParsedEvent(taskId, "parsed/2026/07/test.json");
         eventPublisher.publish(event);
 
+        await().untilAsserted(() -> {
+            Task updated = taskRepository.findById(taskId).orElseThrow();
+            assertThat(updated.getStatus()).isEqualTo(TaskStatus.PARSING);
+            assertThat(updated.getParsedContentObjectKey()).isEqualTo(event.getParsedContentObjectKey());
+        });
+
+        ParsedEvent ready = new ParsedEvent(taskId, event.getParsedContentObjectKey());
+        ready.setSlopeReviewReady(true);
+        eventPublisher.publish(ready);
         await().untilAsserted(() -> {
             Optional<Task> updated = taskRepository.findById(taskId);
             assertThat(updated).isPresent();

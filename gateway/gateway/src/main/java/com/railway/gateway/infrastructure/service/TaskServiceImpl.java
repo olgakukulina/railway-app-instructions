@@ -38,6 +38,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
+import org.springframework.http.HttpStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -46,6 +47,7 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -375,31 +377,163 @@ public class TaskServiceImpl implements TaskService {
 
     @Override
     @Transactional
-    public void markParsed(UUID taskId, String parsedContentObjectKey) {
-        Task task = taskRepository.findById(taskId).orElse(null);
+    public void markParsed(UUID taskId, String parsedContentObjectKey, boolean slopeReviewReady) {
+        Task task = taskRepository.findLockedById(taskId).orElse(null);
 
         if (task == null) {
             log.warn("Task not found for PARSED event: taskId={}", taskId);
             return;
         }
 
-        TaskStatus oldStatus = task.getStatus();
-        task.setStatus(TaskStatus.PARSED);
-        if (parsedContentObjectKey != null && !parsedContentObjectKey.isBlank()) {
-            task.setParsedContentObjectKey(parsedContentObjectKey);
+        if (task.getStatus() != TaskStatus.PARSING && task.getStatus() != TaskStatus.CREATED) {
+            return;
         }
-        taskRepository.save(task);
+        if (parsedContentObjectKey == null || parsedContentObjectKey.isBlank()) {
+            throw new IllegalArgumentException("parsedContentObjectKey is required");
+        }
+        if (slopeReviewReady) {
+            if (parsedContentObjectKey.equals(task.getParsedContentObjectKey())) {
+                task.setStatus(TaskStatus.PARSED);
+            }
+            return;
+        }
+        if (task.getParsedContentObjectKey() != null) {
+            return;
+        }
+        task.setStatus(TaskStatus.PARSING);
+        task.setParsedContentObjectKey(parsedContentObjectKey);
+        publishAiWork(task, true);
+    }
 
-        log.info("Task status updated: taskId={}, oldStatus={}, newStatus=PARSED", taskId, oldStatus);
-
-        // Запускаем следующий этап пайплайна: AI Service
-        ParsedEvent aiWorkEvent = new ParsedEvent(taskId, parsedContentObjectKey);
+    private void publishAiWork(Task task, boolean prepareSlopes) {
+        ParsedEvent aiWorkEvent = new ParsedEvent(task.getId(), task.getParsedContentObjectKey());
+        aiWorkEvent.setPrepareSlopes(prepareSlopes);
         eventPublisher.publishToDocumentExchange(
                 aiWorkEvent,
                 rabbitMqProperties.getRoutingKey().getAiAnalyze()
         );
-        log.info("Dispatched AI work: taskId={}, routingKey={}", taskId,
-                rabbitMqProperties.getRoutingKey().getAiAnalyze());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public JsonNode getTaskSlopes(UUID userId, UUID taskId) {
+        Task task = taskRepository.findByIdAndUserId(taskId, userId)
+                .orElseThrow(() -> new TaskNotFoundException(taskId, userId));
+        ObjectNode passport = readPassportForSlopeReview(task);
+        JsonNode saved = passport.path("track_slopes");
+        ArrayNode review = (ArrayNode) passport.get("slope_review");
+        JsonNode segments = passport.path("segment_slopes");
+        for (JsonNode row : review) {
+            JsonNode value = row.has("id")
+                    ? segments.get(row.path("id").asText())
+                    : saved.get(row.path("pathNumber").asText());
+            if (value != null) {
+                ((ObjectNode) row).set("slope", value);
+            }
+        }
+        return review;
+    }
+
+    @Override
+    @Transactional
+    public TaskStatusResponse saveTaskSlopes(UUID userId, UUID taskId, JsonNode slopes) {
+        Task task = taskRepository.findLockedById(taskId)
+                .filter(row -> row.getUser().getId().equals(userId))
+                .orElseThrow(() -> new TaskNotFoundException(taskId, userId));
+        ObjectNode passport = readPassportForSlopeReview(task);
+        JsonNode review = passport.get("slope_review");
+        if (!slopes.isObject() || slopes.size() != review.size()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Передайте уклон для каждой строки или пустое значение.");
+        }
+        ObjectNode validated = objectMapper.createObjectNode();
+        ObjectNode segments = objectMapper.createObjectNode();
+        for (JsonNode row : review) {
+            boolean segment = row.has("id");
+            String id = segment ? row.path("id").asText() : row.path("pathNumber").asText();
+            double min = segment ? -60 : 0;
+            double max = segment ? 60 : 1000;
+            JsonNode value = slopes.get(id);
+            if (value == null || (!value.isNull() && (!value.isNumber()
+                    || !Double.isFinite(value.doubleValue()) || value.doubleValue() < min || value.doubleValue() > max))) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Укажите допустимое значение уклона или оставьте поле пустым.");
+            }
+            JsonNode detected = row.path("slope");
+            if (value.isNull() ? !detected.isNull() : !detected.isNumber()
+                    || value.doubleValue() != detected.doubleValue()) {
+                (segment ? segments : validated).set(id, value);
+            }
+        }
+        passport.set("track_slopes", validated);
+        passport.set("segment_slopes", segments);
+        String key = task.getParsedContentObjectKey();
+        try {
+            byte[] bytes = objectMapper.writeValueAsBytes(passport);
+            minioService.upload(BucketType.PARSED_JSON, key, new ByteArrayInputStream(bytes), bytes.length, "application/json");
+        } catch (IOException e) {
+            throw new FileUploadException(BucketType.PARSED_JSON, key, e);
+        }
+        task.setStatus(TaskStatus.GENERATING);
+        publishAiWork(task, false);
+        return taskMapper.toTaskStatusResponse(task);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public JsonNode getSlopeDrawings(UUID userId, UUID taskId) {
+        Task task = taskRepository.findByIdAndUserId(taskId, userId)
+                .orElseThrow(() -> new TaskNotFoundException(taskId, userId));
+        ObjectNode passport = readPassportForSlopeReview(task);
+        ArrayNode pages = objectMapper.createArrayNode();
+        for (JsonNode drawing : passport.path("drawings")) {
+            int page = drawing.path("page").asInt();
+            if (page > 0) {
+                pages.addObject().put("page", page).put("kind", drawing.path("kind").asText());
+            }
+        }
+        if (hasSourcePdf(task)) {
+            pages.addObject().put("page", 0).put("kind", "source");
+        }
+        return pages;
+    }
+
+    private boolean hasSourcePdf(Task task) {
+        return task.getMinioObjectName() != null
+                && task.getOriginalFileName().toLowerCase(java.util.Locale.ROOT).endsWith(".pdf");
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Resource getSlopeDrawing(UUID userId, UUID taskId, int page) {
+        Task task = taskRepository.findByIdAndUserId(taskId, userId)
+                .orElseThrow(() -> new TaskNotFoundException(taskId, userId));
+        ObjectNode passport = readPassportForSlopeReview(task);
+        // Page zero opens the full passport when the parser missed a drawing.
+        if (page == 0 && hasSourcePdf(task)) {
+            return new InputStreamResource(minioService.download(BucketType.SOURCE_DOCUMENTS, task.getMinioObjectName()));
+        }
+        for (JsonNode drawing : passport.path("drawings")) {
+            String key = drawing.path("object_key").asText("");
+            if (page > 0 && drawing.path("page").asInt() == page
+                    && key.matches("[0-9]{4}/[0-9]{2}/" + taskId + "/drawings/[a-zA-Z0-9_-]+[.]png")) {
+                return new InputStreamResource(minioService.download(BucketType.PARSED_JSON, key));
+            }
+        }
+        throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Чертёж не найден.");
+    }
+
+    private ObjectNode readPassportForSlopeReview(Task task) {
+        String key = task.getParsedContentObjectKey();
+        if (task.getStatus() != TaskStatus.PARSED || key == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Проверка уклонов недоступна на текущем этапе.");
+        }
+        try (InputStream input = minioService.download(BucketType.PARSED_JSON, key)) {
+            if (objectMapper.readTree(input) instanceof ObjectNode passport && passport.path("slope_review").isArray()) {
+                return passport;
+            }
+        } catch (IOException e) {
+            throw new FileDownloadException(BucketType.PARSED_JSON, key, e);
+        }
+        throw new ResponseStatusException(HttpStatus.CONFLICT, "Данные проверки уклонов отсутствуют.");
     }
 
     @Override
