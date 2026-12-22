@@ -422,12 +422,13 @@ public class TaskServiceImpl implements TaskService {
         ObjectNode passport = readPassportForSlopeReview(task);
         JsonNode saved = passport.path("track_slopes");
         ArrayNode review = (ArrayNode) passport.get("slope_review");
-        if (saved.isObject()) {
-            for (JsonNode row : review) {
-                JsonNode value = saved.get(row.path("pathNumber").asText());
-                if (value != null) {
-                    ((ObjectNode) row).set("slope", value);
-                }
+        JsonNode segments = passport.path("segment_slopes");
+        for (JsonNode row : review) {
+            JsonNode value = row.has("id")
+                    ? segments.get(row.path("id").asText())
+                    : saved.get(row.path("pathNumber").asText());
+            if (value != null) {
+                ((ObjectNode) row).set("slope", value);
             }
         }
         return review;
@@ -442,23 +443,28 @@ public class TaskServiceImpl implements TaskService {
         ObjectNode passport = readPassportForSlopeReview(task);
         JsonNode review = passport.get("slope_review");
         if (!slopes.isObject() || slopes.size() != review.size()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Передайте уклон для каждого пути или пустое значение.");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Передайте уклон для каждой строки или пустое значение.");
         }
         ObjectNode validated = objectMapper.createObjectNode();
+        ObjectNode segments = objectMapper.createObjectNode();
         for (JsonNode row : review) {
-            String path = row.path("pathNumber").asText();
-            JsonNode value = slopes.get(path);
+            boolean segment = row.has("id");
+            String id = segment ? row.path("id").asText() : row.path("pathNumber").asText();
+            double min = segment ? -60 : 0;
+            double max = segment ? 60 : 1000;
+            JsonNode value = slopes.get(id);
             if (value == null || (!value.isNull() && (!value.isNumber()
-                    || !Double.isFinite(value.doubleValue()) || value.doubleValue() < 0 || value.doubleValue() > 1000))) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Укажите величину уклона от 0 до 1000 ‰ или оставьте поле пустым.");
+                    || !Double.isFinite(value.doubleValue()) || value.doubleValue() < min || value.doubleValue() > max))) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Укажите допустимое значение уклона или оставьте поле пустым.");
             }
             JsonNode detected = row.path("slope");
             if (value.isNull() ? !detected.isNull() : !detected.isNumber()
                     || value.doubleValue() != detected.doubleValue()) {
-                validated.set(path, value);
+                (segment ? segments : validated).set(id, value);
             }
         }
         passport.set("track_slopes", validated);
+        passport.set("segment_slopes", segments);
         String key = task.getParsedContentObjectKey();
         try {
             byte[] bytes = objectMapper.writeValueAsBytes(passport);
@@ -469,6 +475,50 @@ public class TaskServiceImpl implements TaskService {
         task.setStatus(TaskStatus.GENERATING);
         publishAiWork(task, false);
         return taskMapper.toTaskStatusResponse(task);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public JsonNode getSlopeDrawings(UUID userId, UUID taskId) {
+        Task task = taskRepository.findByIdAndUserId(taskId, userId)
+                .orElseThrow(() -> new TaskNotFoundException(taskId, userId));
+        ObjectNode passport = readPassportForSlopeReview(task);
+        ArrayNode pages = objectMapper.createArrayNode();
+        for (JsonNode drawing : passport.path("drawings")) {
+            int page = drawing.path("page").asInt();
+            if (page > 0) {
+                pages.addObject().put("page", page).put("kind", drawing.path("kind").asText());
+            }
+        }
+        if (hasSourcePdf(task)) {
+            pages.addObject().put("page", 0).put("kind", "source");
+        }
+        return pages;
+    }
+
+    private boolean hasSourcePdf(Task task) {
+        return task.getMinioObjectName() != null
+                && task.getOriginalFileName().toLowerCase(java.util.Locale.ROOT).endsWith(".pdf");
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Resource getSlopeDrawing(UUID userId, UUID taskId, int page) {
+        Task task = taskRepository.findByIdAndUserId(taskId, userId)
+                .orElseThrow(() -> new TaskNotFoundException(taskId, userId));
+        ObjectNode passport = readPassportForSlopeReview(task);
+        // Page zero opens the full passport when the parser missed a drawing.
+        if (page == 0 && hasSourcePdf(task)) {
+            return new InputStreamResource(minioService.download(BucketType.SOURCE_DOCUMENTS, task.getMinioObjectName()));
+        }
+        for (JsonNode drawing : passport.path("drawings")) {
+            String key = drawing.path("object_key").asText("");
+            if (page > 0 && drawing.path("page").asInt() == page
+                    && key.matches("[0-9]{4}/[0-9]{2}/" + taskId + "/drawings/[a-zA-Z0-9_-]+[.]png")) {
+                return new InputStreamResource(minioService.download(BucketType.PARSED_JSON, key));
+            }
+        }
+        throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Чертёж не найден.");
     }
 
     private ObjectNode readPassportForSlopeReview(Task task) {

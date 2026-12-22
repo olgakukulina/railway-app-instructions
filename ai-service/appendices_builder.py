@@ -388,17 +388,23 @@ def _end_name(label: str) -> str:
     return name[:1].upper() + name[1:]
 
 
+def _read_grade(segment: dict) -> float | None:
+    grade = segment.get("grade")
+    if grade is not None and abs(grade) <= 60 and "Проверьте фактический уклон" not in segment.get("warnings", []):
+        return grade
+    return None
+
+
+def _read_length(segment: dict) -> float | None:
+    length = segment.get("length")
+    if length and 0 < length <= 2000 and "Проверьте длину" not in segment.get("warnings", []):
+        return length
+    return None
+
+
 def _reliable_profile(profile: dict) -> bool:
     segments = profile.get("segments") or []
-    if not segments:
-        return False
-    for segment in segments:
-        grade, length = segment.get("grade"), segment.get("length")
-        if grade is None or not length or abs(grade) > 60 or not 0 < length <= 2000:
-            return False
-        if profile.get("used_ocr") and any("Проверьте" in w for w in segment.get("warnings") or []):
-            return False
-    return True
+    return bool(segments) and all(_read_grade(s) is not None and _read_length(s) is not None for s in segments)
 
 
 def _path_lengths(passport_data: dict) -> dict[str, float]:
@@ -424,11 +430,31 @@ def _profile_owner(passport_data: dict, profile: dict) -> str | None:
     return owner if ratio <= math.log(1.5) else None
 
 
+def _review_profile(passport_data: dict, path_num: str) -> tuple[int, dict] | None:
+    # Only associate highlighted cells when the profile identifies a single track.
+    matches = [(index, profile) for index, profile in enumerate(passport_data.get("profiles") or [])
+               if profile.get("paths") == [path_num] and profile.get("page")
+               and any(s.get("box") for s in profile.get("segments") or [])]
+    return matches[0] if len(matches) == 1 else None
+
+
 def _profile_segments(passport_data: dict, path_num: str, length: str) -> tuple[list[tuple[float, float]], bool] | None:
     overrides = passport_data.get("track_slopes") or {}
     if path_num in overrides:
         slope, meters = overrides[path_num], _to_float(length)
         return ([(slope, meters)], False) if slope is not None and meters and meters > 0 else None
+    reviewed = _review_profile(passport_data, path_num)
+    if reviewed:
+        profile_index, profile = reviewed
+        overrides = passport_data.get("segment_slopes") or {}
+        segments = []
+        for index, segment in enumerate(profile["segments"]):
+            grade = overrides.get(f"segment:{profile_index}:{index}", _read_grade(segment))
+            meters = _read_length(segment)
+            if grade is None or meters is None:
+                return None
+            segments.append((float(grade), float(meters)))
+        return segments, True
     for profile in passport_data.get("profiles") or []:
         if _profile_owner(passport_data, profile) == path_num and _reliable_profile(profile):
             return [(float(s["grade"]), float(s["length"])) for s in profile["segments"]], True
@@ -504,6 +530,21 @@ def prepare_slope_review(passport_data: dict) -> list[dict]:
         return []
     result = []
     for row in tracks["rows"]:
+        reviewed = _review_profile(passport_data, row[0])
+        if reviewed:
+            profile_index, profile = reviewed
+            offset = 0.0
+            for index, segment in enumerate(profile["segments"]):
+                length = _read_length(segment)
+                end = offset + length if offset is not None and length is not None else None
+                result.append({
+                    "id": f"segment:{profile_index}:{index}", "pathNumber": row[0],
+                    "segment": index + 1, "page": profile["page"], "box": segment.get("box"),
+                    "startM": offset, "endM": end, "lengthM": length,
+                    "slope": _read_grade(segment),
+                })
+                offset = end
+            continue
         plan = _slope_plan(passport_data, row[0], row[2], row[3], row[4])
         result.append({"pathNumber": row[0], "fromLabel": row[2], "toLabel": row[3],
                        "slope": plan["max_slope"] if plan else _extract_slope_for_path(passport_data, row[0])})
@@ -593,8 +634,8 @@ def _build_brake_calculation(passport_data: dict) -> dict | None:
                                f"в пределах границ участка производится в произвольном месте."})
         if plan is None:
             blocks.append({"type": "text",
-                           "text": "Уклоны участка в техническом паспорте не определены. Расчёт норм "
-                                   "закрепления выполняется по продольному профилю пути (Приложение 5)."})
+                           "text": "Расчёт норм закрепления не выполнен. Для него нужны проверенные "
+                                   "значения уклонов и длин по всем отрезкам продольного профиля."})
             continue
         side = plan["side"] if plan["side"] != "-" else "места закрепления"
         blocks.append({"type": "text",

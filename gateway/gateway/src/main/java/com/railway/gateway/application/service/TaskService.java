@@ -39,6 +39,10 @@ public interface TaskService {
 
     JsonNode getTaskSlopes(UUID userId, UUID taskId);
 
+    JsonNode getSlopeDrawings(UUID userId, UUID taskId);
+
+    Resource getSlopeDrawing(UUID userId, UUID taskId, int page);
+
     TaskStatusResponse saveTaskSlopes(UUID userId, UUID taskId, JsonNode slopes);
 
     void updateStatusToParsing(UUID taskId);

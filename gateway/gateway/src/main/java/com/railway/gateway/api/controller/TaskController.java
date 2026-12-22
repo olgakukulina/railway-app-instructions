@@ -64,6 +64,20 @@ public class TaskController {
         return taskService.saveTaskSlopes(user.getId(), id, slopes);
     }
 
+    @GetMapping("/{id}/slopes/drawings")
+    public JsonNode getSlopeDrawings(@AuthenticationPrincipal SecurityUser user, @PathVariable UUID id) {
+        return taskService.getSlopeDrawings(user.getId(), id);
+    }
+
+    @GetMapping("/{id}/slopes/drawings/{page}")
+    public ResponseEntity<Resource> getSlopeDrawing(@AuthenticationPrincipal SecurityUser user,
+                                                    @PathVariable UUID id, @PathVariable int page) {
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+                .contentType(page == 0 ? MediaType.APPLICATION_PDF : MediaType.IMAGE_PNG)
+                .body(taskService.getSlopeDrawing(user.getId(), id, page));
+    }
+
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "Create a new task", description = "Upload a document and create a new processing task")

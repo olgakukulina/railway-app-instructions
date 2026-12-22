@@ -223,6 +223,14 @@ export function getTaskSlopes(id) {
   return apiRequest(`/v1/tasks/${encodeURIComponent(id)}/slopes`)
 }
 
+export function getSlopeDrawings(id) {
+  return apiRequest(`/v1/tasks/${encodeURIComponent(id)}/slopes/drawings`)
+}
+
+export function getSlopeDrawing(id, page) {
+  return apiRequest(`/v1/tasks/${encodeURIComponent(id)}/slopes/drawings/${page}`, { responseType: 'blob' })
+}
+
 export function saveTaskSlopes(id, slopes) {
   return apiRequest(`/v1/tasks/${encodeURIComponent(id)}/slopes`, {
     method: 'PUT',
