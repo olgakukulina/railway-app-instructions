@@ -1,5 +1,6 @@
 package com.railway.gateway.api.controller;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.railway.gateway.api.dto.CreateTaskResponse;
 import com.railway.gateway.api.dto.ErrorResponse;
 import com.railway.gateway.api.dto.TaskContentRequest;
@@ -51,6 +52,31 @@ import java.util.UUID;
 public class TaskController {
 
     private final TaskService taskService;
+
+    @GetMapping("/{id}/slopes")
+    public JsonNode getTaskSlopes(@AuthenticationPrincipal SecurityUser user, @PathVariable UUID id) {
+        return taskService.getTaskSlopes(user.getId(), id);
+    }
+
+    @PutMapping("/{id}/slopes")
+    public TaskStatusResponse saveTaskSlopes(@AuthenticationPrincipal SecurityUser user, @PathVariable UUID id,
+                                             @RequestBody JsonNode slopes) {
+        return taskService.saveTaskSlopes(user.getId(), id, slopes);
+    }
+
+    @GetMapping("/{id}/slopes/drawings")
+    public JsonNode getSlopeDrawings(@AuthenticationPrincipal SecurityUser user, @PathVariable UUID id) {
+        return taskService.getSlopeDrawings(user.getId(), id);
+    }
+
+    @GetMapping("/{id}/slopes/drawings/{page}")
+    public ResponseEntity<Resource> getSlopeDrawing(@AuthenticationPrincipal SecurityUser user,
+                                                    @PathVariable UUID id, @PathVariable int page) {
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+                .contentType(page == 0 ? MediaType.APPLICATION_PDF : MediaType.IMAGE_PNG)
+                .body(taskService.getSlopeDrawing(user.getId(), id, page));
+    }
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.CREATED)

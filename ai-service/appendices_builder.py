@@ -329,21 +329,38 @@ def calculate_brake_shoes(axes: int, slope: float, storm_wind: bool = True) -> i
 
 
 def _extract_slope_for_path(passport_data: dict, path_num: str) -> float | None:
+    for table in passport_data.get("source_tables", []):
+        headers = [str(header).lower() for header in table.get("headers") or []]
+        if not headers or not re.search(r"пути|путь", headers[0]):
+            continue
+        columns = [i for i, header in enumerate(headers)
+                   if "уклон" in header and any(unit in header for unit in ("‰", "тыс", "промилл"))]
+        for row in table.get("rows") or []:
+            if not isinstance(row, list) or not row or str(row[0]).strip() != path_num:
+                continue
+            for i in columns:
+                if i < len(row):
+                    slope = _parse_slope(row[i])
+                    if slope is not None:
+                        return slope
+
     for item in passport_data.get("source_narrative", []):
         text = str(item.get("text", " "))
-        patterns = [
-            rf"[Пп]уть\s+№?\s*{re.escape(path_num)}\b[^.]{{0,200}}?уклон[^.]{{0,50}}?(\d+[.,]\d+)",
-            rf"уклон[^.]{{0,100}}?[Пп]уть\s+№?\s*{re.escape(path_num)}\b[^.]{{0,100}}?(\d+[.,]\d+)",
-            rf"уклон[^.]{{0,50}}?(\d+[.,]\d+)\s*тыс",
-        ]
-        for pat in patterns:
-            m = re.search(pat, text, re.IGNORECASE)
-            if m:
-                try:
-                    return float(m.group(1).replace(",", "."))
-                except (ValueError, IndexError):
-                    continue
+        pattern = (rf"\bпут(?:ь|и)\s+№?\s*{re.escape(path_num)}(?!\w)"
+                   r"[^.;\n]{0,80}?уклон\s*(?:составляет\s*|[=:–—]\s*)?"
+                   r"([+−-]?\d+(?:[.,]\d+)?)\s*(?:‰|тыс\.|промилле)")
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            return _parse_slope(match.group(1))
     return None
+
+
+def _parse_slope(value: Any) -> float | None:
+    match = re.fullmatch(r"([+−-]?\d+(?:[.,]\d+)?)\s*(?:‰)?", str(value).strip())
+    if not match:
+        return None
+    slope = abs(float(match.group(1).replace(",", ".").replace("−", "-")))
+    return slope if slope <= 1000 else None
 
 
 AXIS_LENGTH_M = 3.5
@@ -371,17 +388,23 @@ def _end_name(label: str) -> str:
     return name[:1].upper() + name[1:]
 
 
+def _read_grade(segment: dict) -> float | None:
+    grade = segment.get("grade")
+    if grade is not None and abs(grade) <= 60 and "Проверьте фактический уклон" not in segment.get("warnings", []):
+        return grade
+    return None
+
+
+def _read_length(segment: dict) -> float | None:
+    length = segment.get("length")
+    if length and 0 < length <= 2000 and "Проверьте длину" not in segment.get("warnings", []):
+        return length
+    return None
+
+
 def _reliable_profile(profile: dict) -> bool:
     segments = profile.get("segments") or []
-    if not segments:
-        return False
-    for segment in segments:
-        grade, length = segment.get("grade"), segment.get("length")
-        if grade is None or not length or abs(grade) > 60 or not 0 < length <= 2000:
-            return False
-        if profile.get("used_ocr") and any("Проверьте" in w for w in segment.get("warnings") or []):
-            return False
-    return True
+    return bool(segments) and all(_read_grade(s) is not None and _read_length(s) is not None for s in segments)
 
 
 def _path_lengths(passport_data: dict) -> dict[str, float]:
@@ -407,7 +430,31 @@ def _profile_owner(passport_data: dict, profile: dict) -> str | None:
     return owner if ratio <= math.log(1.5) else None
 
 
+def _review_profile(passport_data: dict, path_num: str) -> tuple[int, dict] | None:
+    # Only associate highlighted cells when the profile identifies a single track.
+    matches = [(index, profile) for index, profile in enumerate(passport_data.get("profiles") or [])
+               if profile.get("paths") == [path_num] and profile.get("page")
+               and any(s.get("box") for s in profile.get("segments") or [])]
+    return matches[0] if len(matches) == 1 else None
+
+
 def _profile_segments(passport_data: dict, path_num: str, length: str) -> tuple[list[tuple[float, float]], bool] | None:
+    overrides = passport_data.get("track_slopes") or {}
+    if path_num in overrides:
+        slope, meters = overrides[path_num], _to_float(length)
+        return ([(slope, meters)], False) if slope is not None and meters and meters > 0 else None
+    reviewed = _review_profile(passport_data, path_num)
+    if reviewed:
+        profile_index, profile = reviewed
+        overrides = passport_data.get("segment_slopes") or {}
+        segments = []
+        for index, segment in enumerate(profile["segments"]):
+            grade = overrides.get(f"segment:{profile_index}:{index}", _read_grade(segment))
+            meters = _read_length(segment)
+            if grade is None or meters is None:
+                return None
+            segments.append((float(grade), float(meters)))
+        return segments, True
     for profile in passport_data.get("profiles") or []:
         if _profile_owner(passport_data, profile) == path_num and _reliable_profile(profile):
             return [(float(s["grade"]), float(s["length"])) for s in profile["segments"]], True
@@ -477,6 +524,33 @@ def _stretch_phrase(from_label: str, to_label: str, length: str, signs: bool = F
     return ", ".join(parts)
 
 
+def prepare_slope_review(passport_data: dict) -> list[dict]:
+    tracks = _build_track_registry(passport_data)
+    if not tracks:
+        return []
+    result = []
+    for row in tracks["rows"]:
+        reviewed = _review_profile(passport_data, row[0])
+        if reviewed:
+            profile_index, profile = reviewed
+            offset = 0.0
+            for index, segment in enumerate(profile["segments"]):
+                length = _read_length(segment)
+                end = offset + length if offset is not None and length is not None else None
+                result.append({
+                    "id": f"segment:{profile_index}:{index}", "pathNumber": row[0],
+                    "segment": index + 1, "page": profile["page"], "box": segment.get("box"),
+                    "startM": offset, "endM": end, "lengthM": length,
+                    "slope": _read_grade(segment),
+                })
+                offset = end
+            continue
+        plan = _slope_plan(passport_data, row[0], row[2], row[3], row[4])
+        result.append({"pathNumber": row[0], "fromLabel": row[2], "toLabel": row[3],
+                       "slope": plan["max_slope"] if plan else _extract_slope_for_path(passport_data, row[0])})
+    return result
+
+
 def _build_brake_norms(passport_data: dict) -> dict | None:
     """Приложение 4: complex-таблица с текстовыми блоками и rowspan."""
     tracks = _build_track_registry(passport_data)
@@ -500,7 +574,7 @@ def _build_brake_norms(passport_data: dict) -> dict | None:
         rows.append({"type": "text_block", "text": track_desc, "colspan": 7})
 
         if plan is None:
-            norms = [{"slope": "-", "shoes": "-", "axes": "-"}]
+            norms = [{"slope": "-", "shoes": "Не рассчитано", "axes": "-"}]
         else:
             norms = [
                 {"slope": _fmt(n["slope"]), "shoes": str(n["shoes"]), "axes": str(n["axes"])}
@@ -560,8 +634,8 @@ def _build_brake_calculation(passport_data: dict) -> dict | None:
                                f"в пределах границ участка производится в произвольном месте."})
         if plan is None:
             blocks.append({"type": "text",
-                           "text": "Уклоны участка в техническом паспорте не определены. Расчёт норм "
-                                   "закрепления выполняется по продольному профилю пути (Приложение 5)."})
+                           "text": "Расчёт норм закрепления не выполнен. Для него нужны проверенные "
+                                   "значения уклонов и длин по всем отрезкам продольного профиля."})
             continue
         side = plan["side"] if plan["side"] != "-" else "места закрепления"
         blocks.append({"type": "text",

@@ -1,5 +1,6 @@
 package com.railway.gateway.application.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.railway.gateway.api.dto.CreateTaskResponse;
 import com.railway.gateway.api.dto.TaskContentRequest;
 import com.railway.gateway.api.dto.TaskContentResponse;
@@ -36,9 +37,17 @@ public interface TaskService {
 
     TaskContentResponse saveTaskContent(UUID userId, UUID taskId, TaskContentRequest request);
 
+    JsonNode getTaskSlopes(UUID userId, UUID taskId);
+
+    JsonNode getSlopeDrawings(UUID userId, UUID taskId);
+
+    Resource getSlopeDrawing(UUID userId, UUID taskId, int page);
+
+    TaskStatusResponse saveTaskSlopes(UUID userId, UUID taskId, JsonNode slopes);
+
     void updateStatusToParsing(UUID taskId);
 
-    void markParsed(UUID taskId, String parsedContentObjectKey);
+    void markParsed(UUID taskId, String parsedContentObjectKey, boolean slopeReviewReady);
 
     void updateStatusToGenerating(UUID taskId);
 

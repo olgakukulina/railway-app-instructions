@@ -4,6 +4,9 @@ import {
   deleteTask,
   downloadTask,
   getTaskContent,
+  getTaskSlopes,
+  getSlopeDrawing,
+  getSlopeDrawings,
   getTaskStatus,
   getTasks,
   hasSession,
@@ -11,6 +14,7 @@ import {
   logout,
   register,
   saveTaskContent,
+  saveTaskSlopes,
 } from './api'
 import {
   ACTIVE_STATUSES,
@@ -179,10 +183,10 @@ function AuthPage({ onAuthenticated }) {
     <main className="auth-page">
       <section className="auth-card">
         <div className="auth-brand">
-          <div className="brand-mark">РЖД</div>
+          <img src="/logo.jpg" alt="Логотип" className="brand-logo" />
           <div>
-            <strong>Авто Инструкция</strong>
-            <span>Генерация документов по техническим паспортам</span>
+            <strong>АСГИ</strong>
+            <span>Автоматизированная система генерации инструкций</span>
           </div>
         </div>
 
@@ -359,19 +363,19 @@ function UploadCard({ file, setFile }) {
 }
 
 function NewInstructionView({ onCreate }) {
-  const [station, setStation] = useState(STATIONS[0])
+  const [station, setStation] = useState('')
   const [file, setFile] = useState(null)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
 
   async function handleCreate() {
-    if (!file) return
+    if (!file || !station.trim()) return
 
     setSubmitting(true)
     setError('')
 
     try {
-      await onCreate({ station, file })
+      await onCreate({ station: station.trim(), file })
     } catch (requestError) {
       setError(requestError.message || 'Не удалось загрузить документ.')
       setSubmitting(false)
@@ -387,30 +391,309 @@ function NewInstructionView({ onCreate }) {
         <label className="field-label" htmlFor="station">
           Железнодорожная станция
         </label>
-        <select
+        <input
           id="station"
           className="select"
+          type="text"
+          list="station-options"
           value={station}
           onChange={(event) => setStation(event.target.value)}
-        >
+          placeholder="Начните вводить название станции"
+          autoComplete="off"
+        />
+        <datalist id="station-options">
           {STATIONS.map((item) => (
-            <option key={item} value={item}>{item}</option>
+            <option key={item} value={item} />
           ))}
-        </select>
+        </datalist>
 
         <UploadCard file={file} setFile={setFile} />
 
-        {error && <div className="form-error upload-error">{error}</div>}
+        {error && <div className="form-error upload-error" role="alert">{error}</div>}
 
         <button
           type="button"
           className="primary-button wide-button"
-          disabled={!file || submitting}
+          disabled={!file || !station.trim() || submitting}
           onClick={handleCreate}
         >
           {submitting ? 'Загружаем…' : 'Создать инструкцию'}
         </button>
       </section>
+    </main>
+  )
+}
+
+function DrawingPreview({ taskId, page, marks, selection }) {
+  const [url, setUrl] = useState('')
+  const [failed, setFailed] = useState(false)
+  const [zoom, setZoom] = useState(1)
+  const selectedMark = useRef(null)
+  const [imageLoaded, setImageLoaded] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    let objectUrl
+    getSlopeDrawing(taskId, page).then(({ blob }) => {
+      if (!active) return
+      objectUrl = URL.createObjectURL(blob)
+      setUrl(objectUrl)
+    }).catch(() => { if (active) setFailed(true) })
+    return () => {
+      active = false
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [taskId, page])
+
+  useEffect(() => {
+    if (imageLoaded && selection) selectedMark.current?.scrollIntoView({ block: 'center', inline: 'center' })
+  }, [imageLoaded, selection, zoom])
+
+  if (failed) return <p role="alert">Не удалось открыть файл. Выберите другую страницу или повторите загрузку.</p>
+  if (!url) return <p role="status">Загружаем файл…</p>
+  return (
+    <>
+      <div className="drawing-tools">
+        {page > 0 && (
+          <>
+            <button type="button" className="secondary-button" aria-label="Уменьшить" disabled={zoom === 1}
+              onClick={() => setZoom(zoom - 1)}>−</button>
+            <span>{zoom * 100}%</span>
+            <button type="button" className="secondary-button" aria-label="Увеличить" disabled={zoom === 8}
+              onClick={() => setZoom(zoom + 1)}>+</button>
+          </>
+        )}
+        <a href={url} target="_blank" rel="noopener noreferrer">Открыть в новой вкладке</a>
+      </div>
+      {page === 0 ? <iframe className="passport-preview" title="Исходный техпаспорт" src={url} /> : (
+        <div className="drawing-scroll" tabIndex={0} role="region" aria-label="Чертёж техпаспорта">
+          <div className="drawing-sheet" style={{ width: `${zoom * 100}%` }}>
+            <img src={url} alt={`Чертёж со страницы ${page}`}
+              onLoad={() => setImageLoaded(true)} onError={() => setFailed(true)} />
+            {imageLoaded && marks.map(({ row, status }) => {
+              const selected = row.id === selection?.id
+              if (!selected && status !== 'missing' && status !== 'invalid') return null
+              const [left, top, right, bottom] = row.box
+              return (
+                <a key={row.id} href={`#slope-input-${row.id}`}
+                  ref={selected ? selectedMark : null}
+                  className={`drawing-mark ${selected ? 'drawing-mark-selected' : ''}`}
+                  aria-label={`Путь №${row.pathNumber}, отрезок ${row.segment}, ${slopeLabels[status]}`}
+                  style={{ left: `${left * 100}%`, top: `${top * 100}%`,
+                    width: `${(right - left) * 100}%`, height: `${(bottom - top) * 100}%` }}>
+                  <span>{row.segment}</span>
+                </a>
+              )
+            })}
+          </div>
+        </div>
+      )}
+    </>
+  )
+}
+
+function SlopeDrawings({ taskId, marks, selection }) {
+  const [pages, setPages] = useState(null)
+  const [page, setPage] = useState(null)
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
+
+  const open = useCallback(async (requestedPage) => {
+    setLoading(true)
+    setError('')
+    try {
+      const drawings = await getSlopeDrawings(taskId)
+      setPages(drawings)
+      const initial = drawings.find((item) => item.page === requestedPage)
+        || drawings.find((item) => item.kind === 'profile') || drawings[0]
+      if (initial) setPage(initial.page)
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setLoading(false)
+    }
+  }, [taskId])
+
+  useEffect(() => {
+    if (selection) open(selection.page)
+  }, [selection, open])
+
+  if (pages?.length === 0) return <p>Чертежи не найдены. Проверьте уклон по исходному техпаспорту.</p>
+  return (
+    <div className="slope-drawings">
+      <div className="drawing-tools">
+        <button type="button" className="secondary-button" aria-expanded={page !== null} disabled={loading}
+          onClick={page === null ? () => open() : () => setPage(null)}>
+          {loading ? 'Загрузка…' : page === null ? 'Посмотреть чертёж или схему' : 'Скрыть чертёж'}
+        </button>
+        {page !== null && (
+          <select className="select" aria-label="Страница техпаспорта" value={page}
+            onChange={(event) => setPage(Number(event.target.value))}>
+            {pages.map(({ page, kind }) => (
+              <option key={page} value={page}>
+                {page === 0 ? 'Исходный PDF' : `${kind === 'profile' ? 'Продольный профиль' : 'Схема'} · стр. ${page}`}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+      {error && <p role="alert">{error}</p>}
+      {page !== null && <DrawingPreview key={page} taskId={taskId} page={page}
+        marks={marks.filter(({ row }) => row.page === page)} selection={selection} />}
+    </div>
+  )
+}
+
+function parseSlope(value, segment) {
+  const input = value.trim().replace(',', '.').replace('−', '-')
+  if (!input) return null
+  const number = Number(input)
+  if (!/^[+-]?\d+(?:\.\d+)?$/.test(input)) return NaN
+  return segment ? (Math.abs(number) <= 60 ? number : NaN) : (number >= 0 && number <= 1000 ? number : NaN)
+}
+
+function slopeStatus(row) {
+  const value = parseSlope(row.value, row.id)
+  if (value === null) return 'missing'
+  if (Number.isNaN(value)) return 'invalid'
+  return value === row.slope ? 'detected' : 'manual'
+}
+
+const slopeLabels = {
+  missing: 'Требуется ввод',
+  detected: 'Распознан',
+  manual: 'Введён вручную',
+  invalid: 'Проверьте число',
+}
+
+function SlopeReview({ taskId, onSaved }) {
+  const [rows, setRows] = useState(null)
+  const [selection, setSelection] = useState(null)
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    let active = true
+    getTaskSlopes(taskId)
+      .then((data) => {
+        if (active) setRows(data.map((row) => ({ ...row, value: String(row.slope ?? '') })))
+      })
+      .catch((err) => {
+        if (active) setError(err.message)
+      })
+    return () => { active = false }
+  }, [taskId, attempt])
+
+  const statuses = rows?.map(slopeStatus) ?? []
+  const missing = statuses.filter((status) => status === 'missing').length
+  const marks = rows?.flatMap((row, index) => row.box ? [{ row, status: statuses[index] }] : []) ?? []
+  const hasSegments = rows?.some((row) => row.id)
+  const meters = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 })
+
+  async function submit(event) {
+    event.preventDefault()
+    const slopes = []
+    for (const row of rows) {
+      const value = parseSlope(row.value, row.id)
+      if (Number.isNaN(value)) {
+        const label = row.id ? `, отрезок ${row.segment}` : ''
+        setError(`Путь №${row.pathNumber}${label}. Допустимый диапазон — ${row.id ? 'от −60 до +60' : 'от 0 до 1000'} ‰.`)
+        return
+      }
+      slopes.push([row.id ?? row.pathNumber, value])
+    }
+    setSaving(true)
+    setError('')
+    try {
+      onSaved(await saveTaskSlopes(taskId, Object.fromEntries(slopes)))
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <main className="workspace chat-workspace">
+      <div className="chat-shell">
+        <form className="chat-bubble system-bubble slope-review" onSubmit={submit}>
+          <h2>Проверка уклонов путей</h2>
+          {rows !== null && <SlopeDrawings taskId={taskId} marks={marks} selection={selection} />}
+          {rows === null && !error && <p role="status">Загружаем данные техпаспорта…</p>}
+          {rows?.length > 0 && (
+            <>
+              <p role="status" className={missing ? 'slope-warning' : undefined}>
+                {missing > 0
+                  ? `Не заполнено уклонов — ${missing} из ${rows.length}. Сверьтесь с чертежом и заполните выделенные поля. По пути с пропуском расчёт башмаков будет пропущен.`
+                  : 'Сверьте значения уклонов с техпаспортом.'}
+              </p>
+              {hasSegments && <p>Границы отсчитываются от начала профиля. Слева направо спуск обозначается плюсом, подъём — минусом.</p>}
+              <div className="slope-table-scroll">
+                <table>
+                  <thead><tr><th>Путь</th><th>Границы участка</th><th>Уклон, ‰</th><th>Статус распознавания</th></tr></thead>
+                  <tbody>
+                    {rows.map((row, index) => (
+                      <tr key={row.id ?? row.pathNumber} className={`slope-${statuses[index]}`}>
+                        <th scope="row">№ {row.pathNumber}{row.id && <><br />Отрезок {row.segment}</>}</th>
+                        <td>
+                          {row.id ? (
+                            <>
+                              {row.startM != null && row.endM != null
+                                ? `${meters.format(row.startM)}–${meters.format(row.endM)} м`
+                                : 'Границы по метражу неизвестны'}
+                              <br />
+                              {row.box ? <button type="button" className="slope-page-link"
+                                onClick={() => setSelection({ id: row.id, page: row.page })}>На чертеже · стр. {row.page}</button>
+                                : `Стр. ${row.page}`}
+                            </>
+                          ) : `${row.fromLabel} — ${row.toLabel}`}
+                        </td>
+                        <td>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            id={`slope-input-${row.id ?? row.pathNumber}`}
+                            aria-describedby={`slope-status-${index}`}
+                            aria-invalid={statuses[index] === 'invalid'}
+                            aria-label={row.id ? `Уклон пути №${row.pathNumber}, отрезок ${row.segment}, ‰`
+                              : `Максимальный уклон пути №${row.pathNumber}, ‰`}
+                            value={row.value}
+                            placeholder="Не указан"
+                            disabled={saving}
+                            onChange={(event) => {
+                              const value = event.target.value
+                              setError('')
+                              setRows((current) => current.map((item, i) => i === index ? { ...item, value } : item))
+                            }}
+                          />
+                        </td>
+                        <td id={`slope-status-${index}`} className="slope-status">
+                          {slopeLabels[statuses[index]]}
+                          {row.id && row.lengthM == null && <><br />Длина не распознана</>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+          {rows?.length === 0 && <p>Пути не распознаны. Инструкция будет сформирована без расчёта башмаков.</p>}
+          {error && <div className="form-error" role="alert">{error}</div>}
+          {rows !== null && (
+            <button type="submit" className="primary-button" disabled={saving}>
+              {saving ? 'Сохраняем…' : 'Сохранить и сформировать инструкцию'}
+            </button>
+          )}
+          {rows === null && error && (
+            <button type="button" className="primary-button" onClick={() => {
+              setError('')
+              setAttempt((current) => current + 1)
+            }}>Повторить загрузку</button>
+          )}
+        </form>
+      </div>
     </main>
   )
 }
@@ -973,8 +1256,8 @@ export default function App() {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-mark">РЖД</div>
-          <strong>Авто Инструкция</strong>
+          <img src="/logo.jpg" alt="Логотип" className="brand-logo" />
+          <strong>АСГИ</strong>
         </div>
 
         <button
@@ -1037,7 +1320,15 @@ export default function App() {
 
       {view === 'new' && <NewInstructionView onCreate={handleCreate} />}
 
-      {view === 'task' && activeTask && ACTIVE_STATUSES.has(activeStatus) && (
+      {view === 'task' && activeTask && activeStatus === 'PARSED' && (
+        <SlopeReview
+          key={getTaskId(activeTask)}
+          taskId={getTaskId(activeTask)}
+          onSaved={(response) => updateTask(getTaskId(activeTask), normalizeStatusResponse(activeTask, response))}
+        />
+      )}
+
+      {view === 'task' && activeTask && activeStatus !== 'PARSED' && ACTIVE_STATUSES.has(activeStatus) && (
         <ProcessingView task={activeTask} />
       )}
 

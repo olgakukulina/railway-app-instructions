@@ -6,6 +6,7 @@ import logging
 import os
 
 from adapter import to_assembler_document
+from appendices_builder import prepare_slope_review
 from generator import generate_instruction
 from messaging import base_event, connect_with_retry, consume_queue, publish_event
 from storage import (
@@ -48,10 +49,16 @@ def handle_parsed(event: dict) -> None:
     if not parsed_key:
         raise ValueError("parsedContentObjectKey is required")
 
-    _publish_status(base_event("GENERATING_STARTED", task_id))
-
     minio = create_minio_client()
     passport_data = download_json(minio, PARSED_BUCKET, parsed_key)
+    if event.get("prepareSlopes"):
+        if "slope_review" not in passport_data:
+            passport_data["slope_review"] = prepare_slope_review(passport_data)
+            upload_json(minio, PARSED_BUCKET, parsed_key, passport_data)
+        _publish_status(base_event("PARSED", task_id, parsedContentObjectKey=parsed_key, slopeReviewReady=True))
+        return
+
+    _publish_status(base_event("GENERATING_STARTED", task_id))
     ai_result = generate_instruction(passport_data)
     assembler_doc = to_assembler_document(
         task_id=task_id,
