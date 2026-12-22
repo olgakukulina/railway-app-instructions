@@ -22,6 +22,7 @@ import { safeFileName, triggerBlobDownload } from './documentExport'
 
 const PROFILE_KEY = 'railway-user-profile'
 const POLLING_INTERVAL_MS = 3000
+const REGISTRATION_ENABLED = import.meta.env.VITE_REGISTRATION_ENABLED === 'true'
 
 function readProfile() {
   try {
@@ -181,8 +182,8 @@ function AuthPage({ onAuthenticated }) {
         <div className="auth-brand">
           <img src="/logo.jpg" alt="Логотип" className="brand-logo" />
           <div>
-            <strong>АСГИ</strong>
-            <span>Автоматизированная система генерации инструкций</span>
+            <strong>МАСГИ</strong>
+            <span>Мультимодальная автоматизированная система генерации инструкций</span>
           </div>
         </div>
 
@@ -199,14 +200,18 @@ function AuthPage({ onAuthenticated }) {
           </button>
           <button
             type="button"
+            disabled={!REGISTRATION_ENABLED}
             className={mode === 'register' ? 'auth-tab-active' : ''}
             onClick={() => {
+              if (!REGISTRATION_ENABLED) return
               setMode('register')
               setError('')
             }}
-          >
-            Регистрация
-          </button>
+            title={!REGISTRATION_ENABLED ? 'Регистрация временно недоступна' : undefined}
+            style={!REGISTRATION_ENABLED ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
+>
+              Регистрация
+            </button>
         </div>
 
         <div className="auth-heading">
@@ -977,7 +982,7 @@ export default function App() {
       <aside className="sidebar">
         <div className="brand">
           <img src="/logo.jpg" alt="Логотип" className="brand-logo" />
-          <strong>АСГИ</strong>
+          <strong>МАСГИ</strong>
         </div>
 
         <button

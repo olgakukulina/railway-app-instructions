@@ -156,7 +156,13 @@ export async function login(credentials) {
   return session
 }
 
+const REGISTRATION_ENABLED = import.meta.env.VITE_REGISTRATION_ENABLED === 'true'
+
 export async function register(payload) {
+  if (!REGISTRATION_ENABLED) {
+    throw new Error('Регистрация временно отключена.')
+  }
+
   const session = await apiRequest('/v1/auth/register', {
     method: 'POST',
     auth: false,
