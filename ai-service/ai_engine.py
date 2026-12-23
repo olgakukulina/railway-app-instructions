@@ -239,7 +239,7 @@ class StationInstructionAI:
         self.collection_name = "station_instructions"
         self.model_name = model_name
 
-        self.qdrant = QdrantClient(url=qdrant_url, timeout=30.0)
+        self.qdrant = QdrantClient(url=qdrant_url, timeout=30.0, check_compatibility=False)
         self.embeddings = HuggingFaceEmbeddings(
             model_name="cointegrated/rubert-tiny2",
             model_kwargs={'device': 'cpu'},
