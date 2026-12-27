@@ -7,6 +7,7 @@ import com.railway.gateway.api.dto.TaskContentRequest;
 import com.railway.gateway.api.dto.TaskContentResponse;
 import com.railway.gateway.api.dto.TaskDetailsResponse;
 import com.railway.gateway.api.dto.TaskPageResponse;
+import com.railway.gateway.api.dto.TaskSourcePartsResponse;
 import com.railway.gateway.api.dto.TaskStatusResponse;
 import com.railway.gateway.application.service.TaskService;
 import com.railway.gateway.domain.enums.TaskStatus;
@@ -67,6 +68,33 @@ public class TaskController {
     @GetMapping("/{id}/slopes/drawings")
     public JsonNode getSlopeDrawings(@AuthenticationPrincipal SecurityUser user, @PathVariable UUID id) {
         return taskService.getSlopeDrawings(user.getId(), id);
+    }
+
+    @GetMapping("/{id}/source-parts")
+    @Operation(summary = "Check plan/profile drawings",
+            description = "Returns which source parts are already present and which should be uploaded.")
+    public TaskSourcePartsResponse getTaskSourceParts(@AuthenticationPrincipal SecurityUser user,
+                                                      @PathVariable UUID id) {
+        return taskService.getTaskSourceParts(user.getId(), id);
+    }
+
+    @PostMapping(path = "/{id}/source-parts", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    @Operation(summary = "Upload missing plan/profile drawings",
+            description = "Uploads a separate schema/plan and/or longitudinal profile for a task waiting for source parts.")
+    public TaskStatusResponse uploadSourceParts(
+            @AuthenticationPrincipal SecurityUser user,
+            @PathVariable UUID id,
+            @RequestParam(value = "plan", required = false) MultipartFile planFile,
+            @RequestParam(value = "profile", required = false) MultipartFile profileFile) {
+        return taskService.uploadSourceParts(user.getId(), id, planFile, profileFile);
+    }
+
+    @PostMapping("/{id}/source-parts/skip")
+    @Operation(summary = "Continue without plan/profile drawings",
+            description = "Marks missing drawings as skipped and continues to slope review.")
+    public TaskStatusResponse skipSourceParts(@AuthenticationPrincipal SecurityUser user, @PathVariable UUID id) {
+        return taskService.skipSourceParts(user.getId(), id);
     }
 
     @GetMapping("/{id}/slopes/drawings/{page}")

@@ -51,7 +51,8 @@ public class RabbitEventPublisher implements EventPublisher {
 
     private String determineExchange(BaseEvent event) {
         return switch (event.getEventType()) {
-            case "DOCUMENT_UPLOADED", "TASK_CREATED" -> rabbitMqProperties.getExchange().getDocument();
+            case "DOCUMENT_UPLOADED", "TASK_CREATED", "SOURCE_PARTS_UPLOADED" ->
+                    rabbitMqProperties.getExchange().getDocument();
             case "PARSING_STARTED", "PARSED", "GENERATING_STARTED",
                  "GENERATED", "ASSEMBLING_STARTED", "COMPLETED", "FAILED",
                  "TASK_STATUS_CHANGED" -> rabbitMqProperties.getExchange().getTask();
@@ -61,7 +62,8 @@ public class RabbitEventPublisher implements EventPublisher {
 
     private String determineRoutingKey(BaseEvent event) {
         return switch (event.getEventType()) {
-            case "DOCUMENT_UPLOADED", "TASK_CREATED" -> rabbitMqProperties.getRoutingKey().getDocumentParse();
+            case "DOCUMENT_UPLOADED", "TASK_CREATED", "SOURCE_PARTS_UPLOADED" ->
+                    rabbitMqProperties.getRoutingKey().getDocumentParse();
             case "PARSING_STARTED", "PARSED", "GENERATING_STARTED",
                  "GENERATED", "ASSEMBLING_STARTED", "COMPLETED", "FAILED",
                  "TASK_STATUS_CHANGED" -> rabbitMqProperties.getRoutingKey().getTaskStatus();

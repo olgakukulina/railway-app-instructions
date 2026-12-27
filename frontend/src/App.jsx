@@ -5,6 +5,7 @@ import {
   downloadTask,
   getTaskContent,
   getTaskSlopes,
+  getTaskSourceParts,
   getSlopeDrawing,
   getSlopeDrawings,
   getTaskStatus,
@@ -15,6 +16,8 @@ import {
   register,
   saveTaskContent,
   saveTaskSlopes,
+  skipTaskSourceParts,
+  uploadTaskSourceParts,
 } from './api'
 import {
   ACTIVE_STATUSES,
@@ -346,7 +349,7 @@ function UploadCard({ file, setFile }) {
         <>
           <div className="upload-icon">⇧</div>
           <h3>Загрузите технический паспорт</h3>
-          <p>PDF, DOC или DOCX</p>
+          <p>PDF, DOC или DOCX. Схему и профиль можно приложить отдельно, если их нет в файле.</p>
           <button type="button" className="secondary-button" onClick={() => inputRef.current?.click()}>
             Выбрать файл
           </button>
@@ -429,6 +432,173 @@ function NewInstructionView({ onCreate }) {
   )
 }
 
+function SourcePartFileInput({ label, file, onChange }) {
+  const inputRef = useRef(null)
+  const [dragging, setDragging] = useState(false)
+
+  function validateAndSet(nextFile) {
+    if (!nextFile) return
+    const extension = nextFile.name.split('.').pop()?.toLowerCase()
+    if (!['pdf', 'jpg', 'jpeg', 'png'].includes(extension)) {
+      window.alert('Поддерживаются только PDF, JPG и PNG')
+      return
+    }
+    onChange(nextFile)
+  }
+
+  return (
+    <div
+      className={`source-part-upload ${dragging ? 'upload-card-dragging' : ''}`}
+      onDragOver={(event) => {
+        event.preventDefault()
+        setDragging(true)
+      }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={(event) => {
+        event.preventDefault()
+        setDragging(false)
+        validateAndSet(event.dataTransfer.files?.[0])
+      }}
+    >
+      <div className="source-part-upload-info">
+        <strong>{label}</strong>
+        <span>{file ? file.name : 'PDF, JPG или PNG'}</span>
+      </div>
+      <input
+        ref={inputRef}
+        hidden
+        type="file"
+        accept=".pdf,.jpg,.jpeg,.png"
+        onChange={(event) => validateAndSet(event.target.files?.[0])}
+      />
+      <button type="button" className="secondary-button" onClick={() => inputRef.current?.click()}>
+        {file ? 'Заменить' : 'Выбрать файл'}
+      </button>
+      {file && (
+        <button type="button" className="text-button" onClick={() => onChange(null)}>
+          Убрать
+        </button>
+      )}
+    </div>
+  )
+}
+
+function SourcePartsPrompt({ taskId, onUpdated }) {
+  const [parts, setParts] = useState(null)
+  const [planFile, setPlanFile] = useState(null)
+  const [profileFile, setProfileFile] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [uploading, setUploading] = useState(false)
+  const [error, setError] = useState('')
+
+  const loadParts = useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      setParts(await getTaskSourceParts(taskId))
+    } catch (requestError) {
+      setError(requestError.message || 'Не удалось проверить наличие чертежей.')
+    } finally {
+      setLoading(false)
+    }
+  }, [taskId])
+
+  useEffect(() => {
+    loadParts()
+  }, [loadParts])
+
+  const planMissing = Boolean(parts?.planMissing)
+  const profileMissing = Boolean(parts?.profileMissing)
+  const missing = [
+    planMissing ? 'схема пути' : null,
+    profileMissing ? 'продольный профиль' : null,
+  ].filter(Boolean)
+  const hasSelectedFile = Boolean((planMissing && planFile) || (profileMissing && profileFile))
+
+  async function handleUpload() {
+    if (!hasSelectedFile) return
+    setUploading(true)
+    setError('')
+    try {
+      const response = await uploadTaskSourceParts(taskId, {
+        plan: planMissing ? planFile : null,
+        profile: profileMissing ? profileFile : null,
+      })
+      onUpdated(response)
+    } catch (requestError) {
+      setError(requestError.message || 'Не удалось загрузить чертёж.')
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  async function handleSkip() {
+    if (!window.confirm('Продолжить без недостающих чертежей? Они не попадут в документ.')) return
+    setUploading(true)
+    setError('')
+    try {
+      onUpdated(await skipTaskSourceParts(taskId))
+    } catch (requestError) {
+      setError(requestError.message || 'Не удалось продолжить без чертежей.')
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  return (
+    <main className="workspace chat-workspace">
+      <div className="chat-shell">
+        <div className="chat-message">
+          <div className="chat-avatar system-avatar">AI</div>
+          <div className="chat-bubble system-bubble source-parts-prompt">
+            <h2>Проверяем чертежи паспорта</h2>
+            {loading && <p role="status">Проверяем, есть ли в документе схема и профиль…</p>}
+            {!loading && error && (
+              <div className="form-error upload-error" role="alert">
+                <span>{error}</span>
+                <button type="button" className="secondary-button" onClick={loadParts}>Повторить</button>
+              </div>
+            )}
+            {!loading && parts && missing.length > 0 && (
+              <>
+                <p>В текстовой части не найдены: {missing.join(' и ')}.</p>
+                <p>Приложите недостающие файлы отдельно — они попадут в приложения и помогут проверить уклоны.</p>
+                {planMissing && (
+                  <SourcePartFileInput label="Схема пути" file={planFile} onChange={setPlanFile} />
+                )}
+                {profileMissing && (
+                  <SourcePartFileInput label="Продольный профиль" file={profileFile} onChange={setProfileFile} />
+                )}
+                <div className="parts-actions">
+                  <button
+                    type="button"
+                    className="primary-button"
+                    disabled={!hasSelectedFile || uploading}
+                    onClick={handleUpload}
+                  >
+                    {uploading ? 'Загружаем…' : 'Загрузить чертежи'}
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    disabled={uploading}
+                    onClick={handleSkip}
+                  >
+                    Продолжить без чертежей
+                  </button>
+                </div>
+              </>
+            )}
+            {!loading && parts && missing.length === 0 && (
+              <p>Схема и профиль уже есть в паспорте. Обновляем статус…</p>
+            )}
+          </div>
+        </div>
+      </div>
+    </main>
+  )
+}
+
 function DrawingPreview({ taskId, page, marks, selection }) {
   const [url, setUrl] = useState('')
   const [failed, setFailed] = useState(false)
@@ -459,7 +629,7 @@ function DrawingPreview({ taskId, page, marks, selection }) {
   return (
     <>
       <div className="drawing-tools">
-        {page > 0 && (
+        {page !== 0 && (
           <>
             <button type="button" className="secondary-button" aria-label="Уменьшить" disabled={zoom === 1}
               onClick={() => setZoom(zoom - 1)}>−</button>
@@ -473,7 +643,7 @@ function DrawingPreview({ taskId, page, marks, selection }) {
       {page === 0 ? <iframe className="passport-preview" title="Исходный техпаспорт" src={url} /> : (
         <div className="drawing-scroll" tabIndex={0} role="region" aria-label="Чертёж техпаспорта">
           <div className="drawing-sheet" style={{ width: `${zoom * 100}%` }}>
-            <img src={url} alt={`Чертёж со страницы ${page}`}
+            <img src={url} alt="Чертёж техпаспорта"
               onLoad={() => setImageLoaded(true)} onError={() => setFailed(true)} />
             {imageLoaded && marks.map(({ row, status }) => {
               const selected = row.id === selection?.id
@@ -534,9 +704,11 @@ function SlopeDrawings({ taskId, marks, selection }) {
         {page !== null && (
           <select className="select" aria-label="Страница техпаспорта" value={page}
             onChange={(event) => setPage(Number(event.target.value))}>
-            {pages.map(({ page, kind }) => (
+            {pages.map(({ page, kind, label }) => (
               <option key={page} value={page}>
-                {page === 0 ? 'Исходный PDF' : `${kind === 'profile' ? 'Продольный профиль' : 'Схема'} · стр. ${page}`}
+                {page === 0
+                  ? 'Исходный PDF'
+                  : label || `${kind === 'profile' ? 'Продольный профиль' : 'Схема'}${page > 0 ? ` · стр. ${page}` : ''}`}
               </option>
             ))}
           </select>
@@ -649,8 +821,10 @@ function SlopeReview({ taskId, onSaved }) {
                                 : 'Границы по метражу неизвестны'}
                               <br />
                               {row.box ? <button type="button" className="slope-page-link"
-                                onClick={() => setSelection({ id: row.id, page: row.page })}>На чертеже · стр. {row.page}</button>
-                                : `Стр. ${row.page}`}
+                                onClick={() => setSelection({ id: row.id, page: row.page })}>
+                                  {row.page > 0 ? `На чертеже · стр. ${row.page}` : 'На чертеже'}
+                                </button>
+                                : (row.page > 0 ? `Стр. ${row.page}` : 'Профиль')}
                             </>
                           ) : `${row.fromLabel} — ${row.toLabel}`}
                         </td>
@@ -1333,7 +1507,16 @@ export default function App() {
         />
       )}
 
-      {view === 'task' && activeTask && activeStatus !== 'PARSED' && ACTIVE_STATUSES.has(activeStatus) && (
+      {view === 'task' && activeTask && activeStatus === 'NEEDS_PARTS' && (
+        <SourcePartsPrompt
+          key={getTaskId(activeTask)}
+          taskId={getTaskId(activeTask)}
+          onUpdated={(response) => updateTask(getTaskId(activeTask), normalizeStatusResponse(activeTask, response))}
+        />
+      )}
+
+      {view === 'task' && activeTask && activeStatus !== 'PARSED'
+        && activeStatus !== 'NEEDS_PARTS' && ACTIVE_STATUSES.has(activeStatus) && (
         <ProcessingView task={activeTask} />
       )}
 

@@ -12,6 +12,7 @@ export const PROCESSING_STEPS = [
 export const STATUS_META = {
   CREATED: { label: 'Файл загружен', progress: 8, step: 0 },
   PARSING: { label: 'Распознаём документ', progress: 25, step: 1 },
+  NEEDS_PARTS: { label: 'Нужны схема или профиль', progress: 40, step: 2 },
   PARSED: { label: 'Проверка уклонов', progress: 45, step: 2 },
   GENERATING: { label: 'Формируем инструкцию', progress: 63, step: 3 },
   GENERATED: { label: 'Разделы сформированы', progress: 80, step: 4 },
@@ -23,6 +24,7 @@ export const STATUS_META = {
 export const ACTIVE_STATUSES = new Set([
   'CREATED',
   'PARSING',
+  'NEEDS_PARTS',
   'PARSED',
   'GENERATING',
   'GENERATED',

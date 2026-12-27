@@ -15,8 +15,19 @@ public class FileValidator {
     private static final Set<String> ALLOWED_EXTENSIONS = Set.of(
             "pdf", "docx", "doc", "png", "jpg", "jpeg"
     );
+    private static final Set<String> DRAWING_EXTENSIONS = Set.of(
+            "pdf", "png", "jpg", "jpeg"
+    );
 
     public void validate(MultipartFile file) {
+        validateFile(file, ALLOWED_EXTENSIONS);
+    }
+
+    public void validateDrawing(MultipartFile file) {
+        validateFile(file, DRAWING_EXTENSIONS);
+    }
+
+    private void validateFile(MultipartFile file, Set<String> allowedExtensions) {
         if (file == null) {
             throw new FileValidationException("File must not be null");
         }
@@ -37,10 +48,10 @@ public class FileValidator {
         }
 
         String extension = getFileExtension(originalFilename);
-        if (extension.isEmpty() || !ALLOWED_EXTENSIONS.contains(extension)) {
+        if (extension.isEmpty() || !allowedExtensions.contains(extension)) {
             throw new FileValidationException(
                     "Unsupported file extension: '%s'. Allowed extensions: %s"
-                            .formatted(extension, String.join(", ", ALLOWED_EXTENSIONS))
+                            .formatted(extension, String.join(", ", allowedExtensions))
             );
         }
 

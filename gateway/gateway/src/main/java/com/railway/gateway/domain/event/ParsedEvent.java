@@ -5,6 +5,7 @@ import lombok.EqualsAndHashCode;
 import lombok.NoArgsConstructor;
 import lombok.experimental.SuperBuilder;
 
+import java.util.List;
 import java.util.UUID;
 
 @Data
@@ -16,6 +17,7 @@ public class ParsedEvent extends BaseEvent {
     private String parsedContentObjectKey;
     private boolean prepareSlopes;
     private boolean slopeReviewReady;
+    private List<String> missingParts;
 
     public ParsedEvent(UUID taskId, String parsedContentObjectKey) {
         super("PARSED");
