@@ -182,6 +182,16 @@ button:disabled { cursor: not-allowed; }
   transition: 0.2s ease;
 }
 .new-button:hover { background: rgba(255, 255, 255, 0.11); transform: translateY(-1px); }
+.reformat-button { margin-top: 10px; font-size: 14px; }
+.reformat-button[aria-pressed=true] { background: #d70016; }
+.new-card.reformat-card { width: min(840px, 100%); }
+.reformat-files { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 18px; }
+.reformat-files fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.reformat-files legend { font-weight: 700; }
+.reformat-files .upload-card { padding: 14px; margin: 10px 0; }
+.reformat-files .selected-file { padding: 8px; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+.reformat-files .file-icon { display: none; }
+.reformat-note { font-size: 14px; color: #596579; line-height: 1.5; margin: 8px 0 22px; }
 .sidebar-section-title { margin: 24px 8px 10px; color: #737d90; font-size: 11px; text-transform: uppercase; letter-spacing: 0.09em; }
 .instruction-list { overflow-y: auto; display: flex; flex: 1; flex-direction: column; gap: 6px; padding-right: 2px; }
 .instruction-item {
