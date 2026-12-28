@@ -35,7 +35,7 @@ NAME_SLOT_RE = re.compile(
 STATIONS_FILE = os.getenv("REFERENCE_STATIONS_FILE", "./reference_docs/stations.json")
 MAX_TABLE_ROWS = 100
 MAX_FACTS_CHARS = 6000
-MAX_OUTPUT_TOKENS = 3000
+MAX_OUTPUT_TOKENS = 6000
 
 TYPICAL_NORMS = """- Максимальная скорость движения маневрового состава по пути необщего пользования: 15 км/ч.
 - Скорость при движении вагонами вперёд: не более 3 км/ч.
@@ -667,47 +667,48 @@ i – максимальная величина уклона пути в тыс�
                     f"reference={len(reference)}, prompt={len(prompt)}, "
                     f"target={target}.")
 
-        try:
-            response = self.client.chat.completions.create(
-                model=self.model_name,
-                messages=[
-                    {"role": "system", "content":
-                        "Ты пишешь официальные инструкции для железнодорожных путей необщего пользования. "
-                        "Используй ТОЛЬКО факты из блока ДАННЫЕ ИЗ ТЕХПАСПОРТА. "
-                        "Если данных нет — используй типовые нормативные значения из блока выше. "
-                        "Никогда не выдумывай номера путей, пикеты, названия организаций. "
-                        "Не повторяй один и тот же абзац дважды. Не зацикливайся. "
-                        "Все математические формулы записывай в LaTeX: внутри предложения — в \\(...\\), "
-                        "отдельной строкой — в \\[...\\]. Дроби записывай через \\frac{a}{b}. "
-                        "Не используй символ $ для формул."},
-                    {"role": "user", "content": prompt}
-                ],
-                temperature=0.4,
-                max_tokens=MAX_OUTPUT_TOKENS,
-                top_p=0.9,
-                frequency_penalty=0.2,
-            )
-            if getattr(response, "usage", None):
-                log.info(
-                    f"=== [ТОКЕНЫ] {subsection_num}: "
-                    f"prompt={response.usage.prompt_tokens}, "
-                    f"completion={response.usage.completion_tokens}, "
-                    f"total={response.usage.total_tokens} ==="
+        for attempt in range(1, 3):
+            try:
+                response = self.client.chat.completions.create(
+                    model=self.model_name,
+                    messages=[
+                        {"role": "system", "content":
+                            "Ты пишешь официальные инструкции для железнодорожных путей необщего пользования. "
+                            "Используй ТОЛЬКО факты из блока ДАННЫЕ ИЗ ТЕХПАСПОРТА. "
+                            "Если данных нет — используй типовые нормативные значения из блока выше. "
+                            "Никогда не выдумывай номера путей, пикеты, названия организаций. "
+                            "Не повторяй один и тот же абзац дважды. Не зацикливайся. "
+                            "Все математические формулы записывай в LaTeX: внутри предложения — в \\(...\\), "
+                            "отдельной строкой — в \\[...\\]. Дроби записывай через \\frac{a}{b}. "
+                            "Не используй символ $ для формул."},
+                        {"role": "user", "content": prompt}
+                    ],
+                    temperature=0.4,
+                    max_tokens=MAX_OUTPUT_TOKENS,
+                    top_p=0.9,
+                    frequency_penalty=0.2,
                 )
+                if getattr(response, "usage", None):
+                    log.info(
+                        f"=== [ТОКЕНЫ] {subsection_num} (попытка {attempt}): "
+                        f"prompt={response.usage.prompt_tokens}, "
+                        f"completion={response.usage.completion_tokens}, "
+                        f"total={response.usage.total_tokens} ==="
+                    )
 
-            result = response.choices[0].message.content
-            if not result:
-                return ""
+                result = response.choices[0].message.content
+                if result and len(result.strip()) > 50:
+                    result = self._postprocess_text(self._clean_text(result))
+                    result, dropped = self._drop_unfilled_sentences(result)
+                    if dropped:
+                        log.info(f"=== {subsection_num}: удалено предложений с пропусками: {len(dropped)} ===")
+                        self.missing_data += [{"subsection": subsection_num, "sentence": s} for s in dropped]
+                    return result
 
-            result = self._postprocess_text(self._clean_text(result))
-            result, dropped = self._drop_unfilled_sentences(result)
-            if dropped:
-                log.info(f"=== {subsection_num}: удалено предложений с пропусками: {len(dropped)} ===")
-                self.missing_data += [{"subsection": subsection_num, "sentence": s} for s in dropped]
-            return result
-        except Exception as e:
-            log.exception(f"Ошибка генерации подраздела {subsection_num}: {e}")
-            return ""
+                log.warning(f"=== {subsection_num}: пустой/короткий ответ на попытке {attempt} ===")
+            except Exception as e:
+                log.exception(f"Ошибка генерации подраздела {subsection_num} (попытка {attempt}): {e}")
+        return ""
 
     @staticmethod
     def _drop_unfilled_sentences(text: str) -> tuple[str, list[str]]:
@@ -903,6 +904,16 @@ i – максимальная величина уклона пути в тыс�
             for num, title in subsections:
                 if num in results:
                     title, text = results[num]
+                    lines = text.splitlines()
+                    header_full = f"{num}. {title}".strip().lower()
+                    header_short = title.strip().lower()
+                    while lines:
+                        first = lines[0].strip().lstrip("#* ").rstrip(" :.").lower()
+                        if not first or first == header_full or first == header_short:
+                            lines.pop(0)
+                        else:
+                            break
+                    text = "\n".join(lines).strip()
                     parts.append(f"{num}. {title}\n\n{text}")
                 else:
                     parts.append(f"{num}. {title}\n\n[ОШИБКА]")

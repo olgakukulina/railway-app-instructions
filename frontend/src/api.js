@@ -146,6 +146,10 @@ async function apiRequest(path, options = {}, retryAfterRefresh = true) {
   return response.json()
 }
 
+export function matchStyles(profiles) {
+  return apiRequest('/v1/reformat/styles', { method: 'POST', body: JSON.stringify(profiles) })
+}
+
 export async function login(credentials) {
   const session = await apiRequest('/v1/auth/login', {
     method: 'POST',

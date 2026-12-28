@@ -12,6 +12,7 @@ import {
   getTasks,
   hasSession,
   login,
+  matchStyles,
   logout,
   register,
   saveTaskContent,
@@ -307,7 +308,7 @@ function AuthPage({ onAuthenticated }) {
   )
 }
 
-function UploadCard({ file, setFile }) {
+function UploadCard({ file, setFile, title = 'Загрузите технический паспорт', docxOnly = false }) {
   const inputRef = useRef(null)
   const [dragging, setDragging] = useState(false)
 
@@ -315,6 +316,10 @@ function UploadCard({ file, setFile }) {
     if (!nextFile) return
 
     const extension = nextFile.name.split('.').pop()?.toLowerCase()
+    if (docxOnly && extension !== 'docx') {
+      window.alert('Для переоформления выберите DOCX')
+      return
+    }
     if (!['pdf', 'doc', 'docx'].includes(extension)) {
       window.alert('Поддерживаются только PDF, DOC и DOCX')
       return
@@ -341,15 +346,18 @@ function UploadCard({ file, setFile }) {
         ref={inputRef}
         hidden
         type="file"
-        accept=".pdf,.doc,.docx"
-        onChange={(event) => validateAndSet(event.target.files?.[0])}
+        accept={docxOnly ? '.docx' : '.pdf,.doc,.docx'}
+        onChange={(event) => {
+          validateAndSet(event.target.files?.[0])
+          event.target.value = ''
+        }}
       />
 
       {!file ? (
         <>
           <div className="upload-icon">⇧</div>
-          <h3>Загрузите технический паспорт</h3>
-          <p>PDF, DOC или DOCX. Схему и профиль можно приложить отдельно, если их нет в файле.</p>
+          <h3>{title}</h3>
+          <p>{docxOnly ? 'DOCX до 40 МБ' : 'PDF, DOC или DOCX. Схему и профиль можно приложить отдельно, если их нет в файле.'}</p>
           <button type="button" className="secondary-button" onClick={() => inputRef.current?.click()}>
             Выбрать файл
           </button>
@@ -367,6 +375,68 @@ function UploadCard({ file, setFile }) {
         </div>
       )}
     </div>
+  )
+}
+
+function ReformatView() {
+  const [source, setSource] = useState(null)
+  const [sample, setSample] = useState(null)
+  const [result, setResult] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  function select(setFile, file) {
+    if (busy) return
+    setResult(null)
+    setError('')
+    setFile(file)
+  }
+
+  async function run() {
+    setBusy(true)
+    setError('')
+    try {
+      const { reformatDocument } = await import('./reformat')
+      setResult(await reformatDocument(source, sample, matchStyles))
+    } catch (err) {
+      setError(err.message || 'Не удалось переоформить документ.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <main className="workspace center-workspace">
+      <section className="new-card reformat-card">
+        <h1>Переоформление инструкции</h1>
+        <p className="lead">ИИ сопоставит стили двух документов. Шрифты, интервалы, отступы и поля из образца применятся к копии инструкции. Текст и порядок разделов сохранятся.</p>
+        <div className="reformat-files">
+          <fieldset disabled={busy}>
+            <legend>1. Старая инструкция</legend>
+            <UploadCard docxOnly title="Исходный документ" file={source} setFile={file => select(setSource, file)} />
+          </fieldset>
+          <fieldset disabled={busy}>
+            <legend>2. Новый образец</legend>
+            <UploadCard docxOnly title="Пример оформления" file={sample} setFile={file => select(setSample, file)} />
+          </fieldset>
+        </div>
+        <p className="reformat-note">Файлы остаются в браузере. ИИ получает только характеристики стилей и абзацев. Скачайте результат до закрытия страницы.</p>
+        {error && <div className="form-error upload-error" role="alert">{error}</div>}
+        {result ? (
+          <>
+            <p role="status">Текст проверен. Стили сопоставлены для {result.formatted} из {result.total} текстовых абзацев. Проверьте разрывы страниц и оглавление в Word.</p>
+            <button type="button" className="primary-button wide-button"
+              onClick={() => triggerBlobDownload(result.blob, safeFileName(source.name.replace(/\.docx$/i, '').slice(0, 94) + ' — переоформлено', 'docx'))}>
+              Скачать DOCX
+            </button>
+          </>
+        ) : (
+          <button type="button" className="primary-button wide-button" disabled={!source || !sample || busy} onClick={run}>
+            {busy ? 'Сопоставляем стили и проверяем текст…' : 'Переоформить инструкцию'}
+          </button>
+        )}
+      </section>
+    </main>
   )
 }
 
@@ -958,10 +1028,10 @@ function DataSummary({ instruction, task }) {
     <div className="summary-grid">
       <div><span>Владелец</span><strong>{instruction.company || 'Не определён'}</strong></div>
       <div><span>Станция</span><strong>{instruction.station || getTaskStation(task) || 'Не указана'}</strong></div>
-      <div><span>Путь</span><strong>{instruction.pathNumber || 'Не определён'}</strong></div>
+      <div><span>Путь</span><strong>{instruction.track || instruction.pathNumber || 'Не определён'}</strong></div>
       <div><span>Локомотивы</span><strong>{instruction.locomotives || 'Не определены'}</strong></div>
-      <div className="summary-wide"><span>Примыкание</span><strong>{instruction.connection || 'Не определено'}</strong></div>
-      <div className="summary-wide"><span>Предохранительные устройства</span><strong>{instruction.safety || 'Не определены'}</strong></div>
+      <div className="summary-wide"><span>Примыкание</span><strong>{instruction.junction || instruction.connection || 'Не определено'}</strong></div>
+      <div className="summary-wide"><span>Предохранительные устройства</span><strong>{instruction.safetyDevices || instruction.safety || 'Не определены'}</strong></div>
     </div>
   )
 }
@@ -1452,6 +1522,16 @@ export default function App() {
           <span>＋</span> Новая инструкция
         </button>
 
+        <button type="button" className="new-button reformat-button" aria-pressed={view === 'reformat'}
+          onClick={() => {
+            if (saveState === 'dirty' && !window.confirm('Есть несохранённые изменения. Продолжить?')) return
+            setView('reformat')
+            setActiveId(null)
+            setSaveState('idle')
+          }}>
+          Переоформить инструкцию
+        </button>
+
         <div className="sidebar-section-title">Последние инструкции</div>
 
         <div className="instruction-list">
@@ -1498,6 +1578,7 @@ export default function App() {
       </aside>
 
       {view === 'new' && <NewInstructionView onCreate={handleCreate} />}
+      <div hidden={view !== 'reformat'} style={{ minWidth: 0 }}><ReformatView /></div>
 
       {view === 'task' && activeTask && activeStatus === 'PARSED' && (
         <SlopeReview
