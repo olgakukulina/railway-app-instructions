@@ -47,6 +47,10 @@ def _use_local_ai() -> bool:
     return os.getenv("USE_LOCAL_AI", "true").lower() in ("1", "true", "yes")
 
 
+def _algorithmic_only() -> bool:
+    return os.getenv("ALGORITHMIC_ONLY", "false").lower() in ("1", "true", "yes")
+
+
 def _narrative(passport_data: dict[str, Any]) -> list[dict[str, Any]]:
     raw = passport_data.get("source_narrative") or []
     return [x for x in raw if isinstance(x, dict) and str(x.get("text") or "").strip()]
@@ -203,6 +207,26 @@ def mock_generate(passport_data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def algorithmic_generate(passport_data: dict[str, Any]) -> dict[str, Any]:
+    """Build the document without an LLM, keeping the deterministic section 4.1."""
+    narrative = _narrative(passport_data)
+    if _narrative_substance(narrative):
+        result = from_narrative(passport_data, narrative)
+        fallback_sections = from_facts(passport_data)["document_sections"]
+        for section in SECTIONS:
+            if not str(result["document_sections"].get(section) or "").strip():
+                result["document_sections"][section] = fallback_sections[section]
+    else:
+        result = from_facts(passport_data)
+
+    result["document_sections"]["ЗАКРЕПЛЕНИЕ ВАГОНОВ"] = (
+        "4.1. Порядок и нормы закрепления вагонов\n\n"
+        + StationInstructionAI._generate_fixed_41()
+    )
+    result["mode"] = "algorithmic"
+    return result
+
+
 def local_generate(passport_data: dict[str, Any]) -> dict[str, Any]:
     meta = passport_data.get("meta") or {}
     station_name = meta.get("station_name") or "Неизвестная станция"
@@ -258,6 +282,10 @@ def generate_instruction(passport_data: dict[str, Any]) -> dict[str, Any]:
     if _force_mock():
         log.info("AI_MOCK=true — deterministic mock generator")
         return mock_generate(passport_data)
+
+    if _algorithmic_only():
+        log.info("ALGORITHMIC_ONLY=true — deterministic generation without LLM")
+        return algorithmic_generate(passport_data)
 
     if _use_local_ai():
         try:

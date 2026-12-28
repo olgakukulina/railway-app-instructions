@@ -233,6 +233,27 @@ export function getTaskSlopes(id) {
   return apiRequest(`/v1/tasks/${encodeURIComponent(id)}/slopes`)
 }
 
+export function getTaskSourceParts(id) {
+  return apiRequest(`/v1/tasks/${encodeURIComponent(id)}/source-parts`)
+}
+
+export function uploadTaskSourceParts(id, { plan, profile } = {}) {
+  const formData = new FormData()
+  if (plan) formData.append('plan', plan)
+  if (profile) formData.append('profile', profile)
+
+  return apiRequest(`/v1/tasks/${encodeURIComponent(id)}/source-parts`, {
+    method: 'POST',
+    body: formData,
+  })
+}
+
+export function skipTaskSourceParts(id) {
+  return apiRequest(`/v1/tasks/${encodeURIComponent(id)}/source-parts/skip`, {
+    method: 'POST',
+  })
+}
+
 export function getSlopeDrawings(id) {
   return apiRequest(`/v1/tasks/${encodeURIComponent(id)}/slopes/drawings`)
 }

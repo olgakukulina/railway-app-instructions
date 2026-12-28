@@ -9,6 +9,7 @@ import com.railway.gateway.api.dto.TaskContentRequest;
 import com.railway.gateway.api.dto.TaskContentResponse;
 import com.railway.gateway.api.dto.TaskDetailsResponse;
 import com.railway.gateway.api.dto.TaskPageResponse;
+import com.railway.gateway.api.dto.TaskSourcePartsResponse;
 import com.railway.gateway.api.dto.TaskStatusResponse;
 import com.railway.gateway.api.dto.TaskSummaryResponse;
 import com.railway.gateway.application.mapper.TaskMapper;
@@ -19,6 +20,8 @@ import com.railway.gateway.domain.entity.User;
 import com.railway.gateway.domain.enums.TaskStatus;
 import com.railway.gateway.domain.event.GeneratedEvent;
 import com.railway.gateway.domain.event.ParsedEvent;
+import com.railway.gateway.domain.event.SourcePart;
+import com.railway.gateway.domain.event.SourcePartsUploadedEvent;
 import com.railway.gateway.domain.event.TaskCreatedEvent;
 import com.railway.gateway.domain.exception.TaskNotFoundException;
 import com.railway.gateway.domain.exception.UserNotFoundException;
@@ -56,6 +59,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -70,6 +74,8 @@ public class TaskServiceImpl implements TaskService {
             TaskStatus.ASSEMBLING,
             TaskStatus.COMPLETED
     );
+    private static final String PART_PLAN = "plan";
+    private static final String PART_PROFILE = "profile";
 
     private final TaskRepository taskRepository;
     private final UserRepository userRepository;
@@ -141,6 +147,177 @@ public class TaskServiceImpl implements TaskService {
 
     @Override
     @Transactional(readOnly = true)
+    public TaskSourcePartsResponse getTaskSourceParts(UUID userId, UUID taskId) {
+        Task task = taskRepository.findByIdAndUserId(taskId, userId)
+                .orElseThrow(() -> new TaskNotFoundException(taskId, userId));
+        if (task.getParsedContentObjectKey() == null || task.getParsedContentObjectKey().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Документ ещё не разобран.");
+        }
+        Set<String> present = drawingKinds(readParsedJson(task.getParsedContentObjectKey()));
+        boolean planPresent = present.contains(PART_PLAN);
+        boolean profilePresent = present.contains(PART_PROFILE);
+        return new TaskSourcePartsResponse(planPresent, profilePresent, !planPresent, !profilePresent);
+    }
+
+    @Override
+    @Transactional
+    public TaskStatusResponse uploadSourceParts(UUID userId, UUID taskId,
+                                                 MultipartFile planFile, MultipartFile profileFile) {
+        Task task = taskRepository.findLockedById(taskId)
+                .filter(row -> row.getUser().getId().equals(userId))
+                .orElseThrow(() -> new TaskNotFoundException(taskId, userId));
+        if (task.getStatus() != TaskStatus.NEEDS_PARTS) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Дополнительные части можно загрузить только на этапе ожидания чертежей.");
+        }
+        String parsedKey = task.getParsedContentObjectKey();
+        if (parsedKey == null || parsedKey.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Документ ещё не разобран.");
+        }
+
+        boolean hasPlan = planFile != null && !planFile.isEmpty();
+        boolean hasProfile = profileFile != null && !profileFile.isEmpty();
+        if (!hasPlan && !hasProfile) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Выберите схему или продольный профиль.");
+        }
+
+        Set<String> missing = missingSourceParts(readParsedJson(parsedKey));
+        if (hasPlan && !missing.contains(PART_PLAN)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Схема уже есть в документе.");
+        }
+        if (hasProfile && !missing.contains(PART_PROFILE)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Продольный профиль уже есть в документе.");
+        }
+        if (hasPlan) {
+            fileValidator.validateDrawing(planFile);
+        }
+        if (hasProfile) {
+            fileValidator.validateDrawing(profileFile);
+        }
+
+        List<SourcePart> uploadedParts = new ArrayList<>();
+        List<String> uploadedKeys = new ArrayList<>();
+        try {
+            if (hasPlan) {
+                SourcePart part = uploadSourcePart(taskId, planFile, PART_PLAN);
+                uploadedParts.add(part);
+                uploadedKeys.add(part.getObjectKey());
+                task.setPlanFileName(part.getFileName());
+                task.setPlanMinioObjectName(part.getObjectKey());
+            }
+            if (hasProfile) {
+                SourcePart part = uploadSourcePart(taskId, profileFile, PART_PROFILE);
+                uploadedParts.add(part);
+                uploadedKeys.add(part.getObjectKey());
+                task.setProfileFileName(part.getFileName());
+                task.setProfileMinioObjectName(part.getObjectKey());
+            }
+        } catch (RuntimeException exception) {
+            for (String key : uploadedKeys) {
+                try {
+                    minioService.delete(BucketType.SOURCE_DOCUMENTS, key);
+                } catch (Exception cleanupError) {
+                    log.warn("Failed to clean up source part: taskId={}, key={}", taskId, key, cleanupError);
+                }
+            }
+            throw exception;
+        }
+
+        task.setStatus(TaskStatus.PARSING);
+        taskRepository.save(task);
+
+        SourcePartsUploadedEvent event = new SourcePartsUploadedEvent(
+                taskId, parsedKey, uploadedParts
+        );
+        eventPublisher.publishToDocumentExchange(
+                event, rabbitMqProperties.getRoutingKey().getDocumentParse()
+        );
+        log.info("Source parts uploaded: taskId={}, parts={}", taskId,
+                uploadedParts.stream().map(SourcePart::getKind).toList());
+        return taskMapper.toTaskStatusResponse(task);
+    }
+
+    @Override
+    @Transactional
+    public TaskStatusResponse skipSourceParts(UUID userId, UUID taskId) {
+        Task task = taskRepository.findLockedById(taskId)
+                .filter(row -> row.getUser().getId().equals(userId))
+                .orElseThrow(() -> new TaskNotFoundException(taskId, userId));
+        if (task.getStatus() != TaskStatus.NEEDS_PARTS) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Пропустить загрузку чертежей можно только на этапе ожидания.");
+        }
+        if (task.getParsedContentObjectKey() == null || task.getParsedContentObjectKey().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Документ ещё не разобран.");
+        }
+        task.setPartsSkipped(true);
+        task.setStatus(TaskStatus.PARSING);
+        taskRepository.save(task);
+        publishAiWork(task, true);
+        log.info("Source parts upload skipped: taskId={}", taskId);
+        return taskMapper.toTaskStatusResponse(task);
+    }
+
+    private SourcePart uploadSourcePart(UUID taskId, MultipartFile file, String kind) {
+        String fileName = file.getOriginalFilename();
+        String contentType = file.getContentType();
+        if (contentType == null || contentType.isBlank()) {
+            contentType = "application/octet-stream";
+        }
+        if (contentType.length() > 255) {
+            contentType = contentType.substring(0, 255);
+        }
+        String objectKey = minioService.generateObjectKey(taskId, fileName);
+        try (InputStream inputStream = file.getInputStream()) {
+            minioService.upload(
+                    BucketType.SOURCE_DOCUMENTS,
+                    objectKey,
+                    inputStream,
+                    file.getSize(),
+                    contentType
+            );
+        } catch (IOException e) {
+            throw new FileUploadException(BucketType.SOURCE_DOCUMENTS, objectKey, e);
+        }
+        return new SourcePart(kind, fileName, objectKey, contentType);
+    }
+
+    private ObjectNode readParsedJson(String key) {
+        try (InputStream input = minioService.download(BucketType.PARSED_JSON, key)) {
+            if (objectMapper.readTree(input) instanceof ObjectNode parsed) {
+                return parsed;
+            }
+        } catch (IOException e) {
+            throw new FileDownloadException(BucketType.PARSED_JSON, key, e);
+        }
+        throw new IllegalStateException("Parsed document is not a JSON object: " + key);
+    }
+
+    private static Set<String> drawingKinds(ObjectNode parsed) {
+        Set<String> present = new LinkedHashSet<>();
+        for (JsonNode drawing : parsed.path("drawings")) {
+            String kind = drawing.path("kind").asText("");
+            if (PART_PLAN.equals(kind) || PART_PROFILE.equals(kind)) {
+                present.add(kind);
+            }
+        }
+        return present;
+    }
+
+    private static Set<String> missingSourceParts(ObjectNode parsed) {
+        Set<String> present = drawingKinds(parsed);
+        Set<String> missing = new LinkedHashSet<>();
+        if (!present.contains(PART_PLAN)) {
+            missing.add(PART_PLAN);
+        }
+        if (!present.contains(PART_PROFILE)) {
+            missing.add(PART_PROFILE);
+        }
+        return missing;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public TaskDetailsResponse getTask(UUID userId, UUID taskId) {
         log.debug("Getting task: taskId={}, userId={}", taskId, userId);
 
@@ -203,6 +380,12 @@ public class TaskServiceImpl implements TaskService {
         try {
             if (task.getMinioObjectName() != null) {
                 minioService.delete(BucketType.SOURCE_DOCUMENTS, task.getMinioObjectName());
+            }
+            if (task.getPlanMinioObjectName() != null) {
+                minioService.delete(BucketType.SOURCE_DOCUMENTS, task.getPlanMinioObjectName());
+            }
+            if (task.getProfileMinioObjectName() != null) {
+                minioService.delete(BucketType.SOURCE_DOCUMENTS, task.getProfileMinioObjectName());
             }
             if (task.getParsedContentObjectKey() != null) {
                 minioService.delete(BucketType.PARSED_JSON, task.getParsedContentObjectKey());
@@ -385,7 +568,8 @@ public class TaskServiceImpl implements TaskService {
 
     @Override
     @Transactional
-    public void markParsed(UUID taskId, String parsedContentObjectKey, boolean slopeReviewReady) {
+    public void markParsed(UUID taskId, String parsedContentObjectKey, boolean slopeReviewReady,
+                           List<String> missingParts) {
         Task task = taskRepository.findLockedById(taskId).orElse(null);
 
         if (task == null) {
@@ -393,24 +577,45 @@ public class TaskServiceImpl implements TaskService {
             return;
         }
 
-        if (task.getStatus() != TaskStatus.PARSING && task.getStatus() != TaskStatus.CREATED) {
-            return;
-        }
         if (parsedContentObjectKey == null || parsedContentObjectKey.isBlank()) {
             throw new IllegalArgumentException("parsedContentObjectKey is required");
         }
         if (slopeReviewReady) {
             if (parsedContentObjectKey.equals(task.getParsedContentObjectKey())) {
-                task.setStatus(TaskStatus.PARSED);
+                if (task.getStatus() == TaskStatus.PARSING || task.getStatus() == TaskStatus.NEEDS_PARTS) {
+                    task.setStatus(TaskStatus.PARSED);
+                    taskRepository.save(task);
+                }
             }
             return;
         }
-        if (task.getParsedContentObjectKey() != null) {
+        if (task.getStatus() != TaskStatus.PARSING
+                && task.getStatus() != TaskStatus.CREATED
+                && task.getStatus() != TaskStatus.NEEDS_PARTS) {
             return;
         }
+        if (task.getParsedContentObjectKey() != null
+                && !task.getParsedContentObjectKey().equals(parsedContentObjectKey)) {
+            log.warn("Parsed content key does not match task: taskId={}, storedKey={}, eventKey={}",
+                    taskId, task.getParsedContentObjectKey(), parsedContentObjectKey);
+            return;
+        }
+        if (task.getParsedContentObjectKey() == null) {
+            task.setParsedContentObjectKey(parsedContentObjectKey);
+        }
+
+        if (!task.isPartsSkipped() && missingParts != null && !missingParts.isEmpty()) {
+            task.setStatus(TaskStatus.NEEDS_PARTS);
+            taskRepository.save(task);
+            log.info("Task awaits source parts: taskId={}, missing={}", taskId, missingParts);
+            return;
+        }
+
         task.setStatus(TaskStatus.PARSING);
-        task.setParsedContentObjectKey(parsedContentObjectKey);
+        taskRepository.save(task);
         publishAiWork(task, true);
+        log.info("Task parsed, forwarding to slope preparation: taskId={}, partsSkipped={}",
+                taskId, task.isPartsSkipped());
     }
 
     private void publishAiWork(Task task, boolean prepareSlopes) {
@@ -494,8 +699,14 @@ public class TaskServiceImpl implements TaskService {
         ArrayNode pages = objectMapper.createArrayNode();
         for (JsonNode drawing : passport.path("drawings")) {
             int page = drawing.path("page").asInt();
-            if (page > 0) {
-                pages.addObject().put("page", page).put("kind", drawing.path("kind").asText());
+            if (page != 0) {
+                ObjectNode item = pages.addObject()
+                        .put("page", page)
+                        .put("kind", drawing.path("kind").asText());
+                String label = drawing.path("label").asText("");
+                if (!label.isBlank()) {
+                    item.put("label", label);
+                }
             }
         }
         if (hasSourcePdf(task)) {
@@ -521,7 +732,7 @@ public class TaskServiceImpl implements TaskService {
         }
         for (JsonNode drawing : passport.path("drawings")) {
             String key = drawing.path("object_key").asText("");
-            if (page > 0 && drawing.path("page").asInt() == page
+            if (page != 0 && drawing.path("page").asInt() == page
                     && key.matches("[0-9]{4}/[0-9]{2}/" + taskId + "/drawings/[a-zA-Z0-9_-]+[.]png")) {
                 return new InputStreamResource(minioService.download(BucketType.PARSED_JSON, key));
             }

@@ -61,6 +61,24 @@ def _tesseract(image: np.ndarray, args: list[str]) -> str:
         return result.stdout.decode("utf-8", errors="replace")
 
 
+def detect_rotation(image: np.ndarray, *, min_confidence: float = 0.0) -> int:
+    """Return the clockwise rotation in degrees suggested by Tesseract OSD."""
+
+    try:
+        output = _tesseract(image, ["--psm", "0"])
+    except Exception:  # noqa: BLE001 - OCR is best-effort orientation hint
+        return 0
+    match = re.search(r"Rotate: (\d+)", output)
+    if not match:
+        return 0
+    if min_confidence > 0:
+        confidence_match = re.search(r"Orientation confidence: ([\d.]+)", output)
+        confidence = float(confidence_match.group(1)) if confidence_match else 0.0
+        if confidence < min_confidence:
+            return 0
+    return int(match[1])
+
+
 def _ocr_words(image: np.ndarray, numeric: bool = False, engine: int | None = None) -> list[Word]:
     engine = (0 if numeric else 1) if engine is None else engine
     args = ["-l", "eng" if engine == 0 else "rus+eng", "--oem", str(engine), "--psm", "7" if numeric else "11"]
@@ -372,26 +390,39 @@ def _paths_in(text: str, known: list[str]) -> list[str]:
     return [number for _, number in sorted(found)]
 
 
+def profile_items_for_page(page: dict, known: list[str]) -> list[dict]:
+    """Attach track numbers to the profile rows found on one rendered page."""
+
+    paths = _paths_in_text(page["text"], known)
+    profiles = page["profiles"]
+    if not paths and len(known) == 1:
+        paths = list(known)
+    if len(profiles) == 1:
+        assigned = [paths]
+    elif len(profiles) == len(paths):
+        assigned = [[p] for p in paths]
+    else:
+        assigned = [[] for _ in profiles]
+    return [
+        {
+            "page": page["page"],
+            "used_ocr": page["used_ocr"],
+            "paths": track_paths,
+            "segments": segments,
+        }
+        for segments, track_paths in zip(profiles, assigned)
+    ]
+
+
 def read_track_profiles(pdf_path: str, pages: list[int], known: list[str]) -> list[dict]:
     result = []
     for page_number in pages:
         page = read_profile_page(pdf_path, page_number)
-        paths = _paths_in_text(page["text"], known)
-        profiles = page["profiles"]
-        if not paths and len(known) == 1:
-            paths = list(known)
-        if len(profiles) == 1:
-            assigned = [paths]
-        elif len(profiles) == len(paths):
-            assigned = [[p] for p in paths]
-        else:
-            assigned = [[] for _ in profiles]
-        for segments, track_paths in zip(profiles, assigned):
-            result.append({"page": page_number, "used_ocr": page["used_ocr"], "paths": track_paths, "segments": segments})
+        result.extend(profile_items_for_page(page, known))
     return result
 
 
-def read_profile_page(pdf_path: str, page_number: int) -> dict:
+def read_profile_page(pdf_path: str, page_number: int, *, include_image: bool = False) -> dict:
     with pdfplumber.open(pdf_path) as pdf:
         page = pdf.pages[page_number - 1]
         scale = min(4.0, 9000 / max(float(page.width), float(page.height)))
@@ -401,16 +432,14 @@ def read_profile_page(pdf_path: str, page_number: int) -> dict:
     used_ocr = not _labels(words)
     rotation, inverse = 0, np.eye(2, 3)
     if used_ocr:
-        orientation = _tesseract(image, ["--psm", "0"])
-        match = re.search(r"Rotate: (\d+)", orientation)
-        rotation = int(match[1]) if match else 0
+        rotation = detect_rotation(image)
         if rotation:
             image = np.rot90(image, -(rotation // 90)).copy()
         image, inverse = _deskew(image)
         words = _ocr_words(image)
     profiles = _extract_profiles(image, words, used_ocr)
     height, width = image.shape[:2]
-    return {
+    result = {
         "page": page_number,
         "used_ocr": used_ocr,
         "text": _page_text(words),
@@ -420,3 +449,6 @@ def read_profile_page(pdf_path: str, page_number: int) -> dict:
             for rows in profiles
         ],
     }
+    if include_image:
+        result["image"] = image
+    return result

@@ -15,6 +15,12 @@ from docx.enum.section import WD_ORIENT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
+from latex_omml import (
+    LatexToOmmlError,
+    latex_to_omml,
+    split_display_math,
+    split_inline_math,
+)
 
 _MD_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 _MD_ITALIC_RE = re.compile(r"(?<!\*)\*([^*\n]+)\*(?!\*)")
@@ -584,12 +590,20 @@ class InstructionDocxBuilder:
     def _add_section_body(self, text: str) -> None:
         if not text or not text.strip():
             return
-        normalized = (
-            text.replace("\\r\\n", "\n")
-            .replace("\\n", "\n")
-            .replace("\r\n", "\n")
-            .replace("\r", "\n")
-        )
+        # Don't replace "\\n" globally: that would break LaTeX commands such
+        # as \neq, \nu and \nabla inside formulas.
+        normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+        for segment in split_display_math(normalized):
+            if segment.is_math:
+                self._add_formula(segment.latex or "")
+            else:
+                self._add_section_prose(segment.text)
+
+    def _add_section_prose(self, text: str) -> None:
+        """Add regular section text, keeping legacy standalone formulas."""
+        normalized = text
+        if not normalized.strip():
+            return
         if normalized.count("\n") < 2 and ("##" in normalized or "**" in normalized):
             normalized = re.sub(r"\s*(#{1,6}\s+)", r"\n\1", normalized)
             normalized = re.sub(r"\s+(\*\*\d)", r"\n\1", normalized)
@@ -612,11 +626,6 @@ class InstructionDocxBuilder:
                 if not line:
                     continue
 
-            # Если остались старые теги формул, обрабатываем их
-            if '\\[' in line and '\\]' in line:
-                self._add_mixed_line(line)
-                continue
-
             if _FORMULA_RE.match(line) and len(line) <= 250:
                 self._add_formula(line)
                 continue
@@ -635,19 +644,6 @@ class InstructionDocxBuilder:
                 self._add_inline_heading(only_bold.group(1).strip(), level=3)
                 continue
             self._add_body_paragraph(line)
-
-    def _add_mixed_line(self, line: str) -> None:
-        parts = re.split(r'(\\\[.*?\\\])', line, flags=re.DOTALL)
-        for part in parts:
-            if part.startswith('\\[') and part.endswith('\\]'):
-                p = self.document.add_paragraph()
-                p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                p.paragraph_format.space_before = Pt(6)
-                p.paragraph_format.space_after = Pt(6)
-                self._parse_and_add_math(p, part)
-            else:
-                if part.strip():
-                    self._add_body_paragraph(part.strip())
 
     def _add_subsection_heading(self, text: str) -> None:
         p = self.document.add_paragraph()
@@ -689,11 +685,20 @@ class InstructionDocxBuilder:
         indent_cm = self.template["first_line_indent_cm"]
         if indent_cm:
             p.paragraph_format.first_line_indent = Cm(indent_cm)
-        self._apply_line_spacing(p.paragraph_format)
-        self._append_markdown_runs(p, cleaned)
+        has_inline_math = any(segment.is_math for segment in split_inline_math(cleaned))
+        self._apply_line_spacing(p.paragraph_format, allow_expand=has_inline_math)
+        self._append_formatted_text(p, cleaned)
         for run in p.runs:
             if run.text and ("**" in run.text or run.text.startswith("#")):
                 run.text = run.text.replace("**", "").lstrip("#").strip()
+
+    def _append_formatted_text(self, paragraph, text: str) -> None:
+        """Add prose with inline LaTeX converted to native Word equations."""
+        for segment in split_inline_math(text):
+            if segment.is_math:
+                self._append_math(paragraph, segment.latex or "", fallback=segment.text)
+            elif segment.text:
+                self._append_markdown_runs(paragraph, segment.text)
 
     @staticmethod
     def _append_markdown_runs(paragraph, text: str) -> None:
@@ -732,8 +737,15 @@ class InstructionDocxBuilder:
         if pos < len(text):
             paragraph.add_run(text[pos:])
 
-    def _apply_line_spacing(self, paragraph_format) -> None:
+    def _apply_line_spacing(self, paragraph_format, *, allow_expand: bool = False) -> None:
         spacing_pt = self.template["line_spacing_pt"]
+        if spacing_pt and allow_expand:
+            # An exact 18 pt line clips fractions and other tall equations.
+            # Single spacing lets Word/LibreOffice grow the line to the full
+            # height of inline/display Office Math.
+            paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
+            paragraph_format.line_spacing = 1.0
+            return
         if spacing_pt:
             paragraph_format.line_spacing_rule = WD_LINE_SPACING.EXACTLY
             paragraph_format.line_spacing = Pt(spacing_pt)
@@ -805,10 +817,11 @@ class InstructionDocxBuilder:
         p = self.document.add_paragraph()
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
         p.paragraph_format.first_line_indent = Cm(0)
-        p.paragraph_format.space_before = Pt(12 if first else 0)
-        p.paragraph_format.space_after = Pt(12 if last else 0)
-        self._apply_line_spacing(p.paragraph_format)
-        self._parse_and_add_math(p, text)
+        p.paragraph_format.space_before = Pt(12 if first else 4)
+        p.paragraph_format.space_after = Pt(12 if last else 4)
+        p.paragraph_format.keep_together = True
+        self._apply_line_spacing(p.paragraph_format, allow_expand=True)
+        self._append_math(p, text, display=True)
 
     def _add_complex_appendix(self, appendix) -> None:
         blocks = appendix.blocks or []
@@ -835,8 +848,10 @@ class InstructionDocxBuilder:
                 indent_cm = self.template["first_line_indent_cm"]
                 if indent_cm:
                     p.paragraph_format.first_line_indent = Cm(indent_cm)
-                self._apply_line_spacing(p.paragraph_format)
-                self._append_markdown_runs(p, block.get("text", ""))
+                plain_text = block.get("text", "")
+                has_inline_math = any(segment.is_math for segment in split_inline_math(plain_text))
+                self._apply_line_spacing(p.paragraph_format, allow_expand=has_inline_math)
+                self._append_formatted_text(p, plain_text)
             elif block_type == "table":
                 table_data = block.get("table", {})
                 if table_data:
@@ -847,24 +862,30 @@ class InstructionDocxBuilder:
                         pass
 
     # =========================================================================
-    # ТЕКСТОВОЕ ФОРМАТИРОВАНИЕ ФОРМУЛ (100% СТАБИЛЬНО)
+    # ФОРМУЛЫ: LaTeX → OMML (редактируемые формулы Word)
     # =========================================================================
-    def _parse_and_add_math(self, paragraph, text: str):
-        # На случай, если в тексте остались старые LaTeX-теги
-        text = text.replace('\\[', '').replace('\\]', '')
-        text = text.replace('\\(', '').replace('\\)', '')
-        text = re.sub(r'\\text\{([^{}]+)\}', r'\1', text)
-        text = text.replace('\\times', '×')
-        text = text.replace('\\cdot', '·')
-        # \frac{A}{B} превращаем в (A)/(B)
-        text = re.sub(r'\\frac\{([^{}]+)\}\{([^{}]+)\}', r'(\1)/(\2)', text)
+    def _append_math(self, paragraph, source: str, *, display: bool = False,
+                     fallback: Optional[str] = None) -> None:
+        latex = source.strip()
+        for opening, closing in (("\\[", "\\]"), ("$$", "$$"), ("\\(", "\\)")):
+            if latex.startswith(opening) and latex.endswith(closing) and len(latex) > len(opening) + len(closing):
+                latex = latex[len(opening):-len(closing)].strip()
+                break
+        try:
+            math = latex_to_omml(latex)
+        except LatexToOmmlError as exc:
+            log.warning("Не удалось преобразовать формулу LaTeX в OMML: %s (%s)", latex[:200], exc)
+            run = paragraph.add_run(fallback if fallback is not None else latex)
+            run.font.name = self.template["font_name"]
+            run.font.size = Pt(self.template["base_font_size"])
+            return
 
-        text = re.sub(r'\s+', ' ', text).strip()
-        text = re.sub(r'\s*/\s*', '/', text)
-
-        run = paragraph.add_run(text)
-        run.font.name = self.template["font_name"]
-        run.font.size = Pt(self.template["base_font_size"])
+        if display:
+            math_paragraph = OxmlElement("m:oMathPara")
+            math_paragraph.append(math)
+            paragraph._p.append(math_paragraph)
+        else:
+            paragraph._p.append(math)
 
     def _add_table(self, table_data: Table) -> None:
         shading = self.template["table_header_shading"]

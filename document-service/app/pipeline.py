@@ -18,17 +18,23 @@ from .parsers.docx_parser import parse_docx
 from .parsers.pdf_parser import parse_pdf
 
 
-def parse_tech_passport(path: str, original_filename: str | None = None) -> dict:
+def parse_tech_passport(
+    path: str,
+    original_filename: str | None = None,
+    converted_docx_path: str | None = None,
+) -> dict:
     """
     path — путь к файлу на диске (.doc / .docx / .pdf)
     original_filename — как называть источник в meta.source_file
+    converted_docx_path — уже сконвертированный .docx (чтобы не запускать
+        LibreOffice повторно для извлечения картинок)
     """
     fmt = detect_format(path)
     display_name = original_filename or Path(path).name
 
     with tempfile.TemporaryDirectory(prefix="tp_convert_") as tmpdir:
         if fmt == ".doc":
-            docx_path = ensure_docx(path, workdir=tmpdir)
+            docx_path = converted_docx_path or ensure_docx(path, workdir=tmpdir)
             raw = parse_docx(docx_path)
             source_format = "doc"
         elif fmt == ".docx":

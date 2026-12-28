@@ -18,6 +18,7 @@ import java.util.UUID;
 @JsonSubTypes({
         @JsonSubTypes.Type(value = DocumentUploadedEvent.class, name = "DOCUMENT_UPLOADED"),
         @JsonSubTypes.Type(value = TaskCreatedEvent.class, name = "TASK_CREATED"),
+        @JsonSubTypes.Type(value = SourcePartsUploadedEvent.class, name = "SOURCE_PARTS_UPLOADED"),
         @JsonSubTypes.Type(value = ParsingStartedEvent.class, name = "PARSING_STARTED"),
         @JsonSubTypes.Type(value = ParsedEvent.class, name = "PARSED"),
         @JsonSubTypes.Type(value = GeneratingStartedEvent.class, name = "GENERATING_STARTED"),

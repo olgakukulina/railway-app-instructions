@@ -37,6 +37,22 @@ public class Task extends BaseUuidEntity {
     @Column(name = "minio_object_name", nullable = false, length = 500)
     private String minioObjectName;
 
+    @Column(name = "plan_file_name", length = 500)
+    private String planFileName;
+
+    @Column(name = "plan_minio_object_name", length = 500)
+    private String planMinioObjectName;
+
+    @Column(name = "profile_file_name", length = 500)
+    private String profileFileName;
+
+    @Column(name = "profile_minio_object_name", length = 500)
+    private String profileMinioObjectName;
+
+    @Column(name = "parts_skipped", nullable = false)
+    @lombok.Builder.Default
+    private boolean partsSkipped = false;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 50)
     @lombok.Builder.Default

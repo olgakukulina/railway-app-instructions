@@ -154,6 +154,29 @@ button:disabled { cursor: not-allowed; }
 .slope-missing .slope-status, .slope-invalid .slope-status { color: #a40012; }
 .slope-review :is(.slope-missing, .slope-invalid) input { border-color: #c43140; background: #fff1f3; }
 
+.source-parts-prompt { display: grid; gap: 12px; }
+.source-parts-prompt h2, .source-parts-prompt p { margin: 0; }
+.source-part-upload {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  border: 1px dashed #cdd6e2;
+  border-radius: 12px;
+  background: #f8fafc;
+}
+.source-part-upload-info { display: grid; gap: 4px; min-width: 0; }
+.source-part-upload-info strong { font-size: 14px; }
+.source-part-upload-info span {
+  overflow: hidden;
+  color: #7b8798;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.parts-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+
 .app-shell { min-height: 100vh; display: grid; grid-template-columns: 300px minmax(0, 1fr); }
 .sidebar {
   position: sticky;
