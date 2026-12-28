@@ -19,6 +19,18 @@ public record TaskContentResponse(
         String company,
 
         @Schema(description = "Document region template key", example = "chita")
-        String region
+        String region,
+
+        @Schema(description = "Track number or description")
+        String track,
+
+        @Schema(description = "Locomotive series / info")
+        String locomotives,
+
+        @Schema(description = "Junction / connection info")
+        String junction,
+
+        @Schema(description = "Safety devices info")
+        String safetyDevices
 ) {
 }
