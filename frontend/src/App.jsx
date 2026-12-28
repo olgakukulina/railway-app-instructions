@@ -854,10 +854,10 @@ function DataSummary({ instruction, task }) {
     <div className="summary-grid">
       <div><span>Владелец</span><strong>{instruction.company || 'Не определён'}</strong></div>
       <div><span>Станция</span><strong>{instruction.station || getTaskStation(task) || 'Не указана'}</strong></div>
-      <div><span>Путь</span><strong>{instruction.pathNumber || 'Не определён'}</strong></div>
+      <div><span>Путь</span><strong>{instruction.track || instruction.pathNumber || 'Не определён'}</strong></div>
       <div><span>Локомотивы</span><strong>{instruction.locomotives || 'Не определены'}</strong></div>
-      <div className="summary-wide"><span>Примыкание</span><strong>{instruction.connection || 'Не определено'}</strong></div>
-      <div className="summary-wide"><span>Предохранительные устройства</span><strong>{instruction.safety || 'Не определены'}</strong></div>
+      <div className="summary-wide"><span>Примыкание</span><strong>{instruction.junction || instruction.connection || 'Не определено'}</strong></div>
+      <div className="summary-wide"><span>Предохранительные устройства</span><strong>{instruction.safetyDevices || instruction.safety || 'Не определены'}</strong></div>
     </div>
   )
 }

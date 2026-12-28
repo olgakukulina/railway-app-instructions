@@ -295,7 +295,11 @@ public class TaskServiceImpl implements TaskService {
                     request.content(),
                     textOrEmpty(root, "station_name"),
                     textOrEmpty(root, "organization"),
-                    textOrEmpty(root, "region")
+                    textOrEmpty(root, "region"),
+                    textOrEmpty(root, "track"),
+                    textOrEmpty(root, "locomotives"),
+                    textOrEmpty(root, "junction"),
+                    textOrEmpty(root, "safety_devices")
             );
         } catch (ObjectNotFoundException e) {
             throw new ResultFileNotFoundException(taskId, e);
@@ -344,7 +348,11 @@ public class TaskServiceImpl implements TaskService {
                     content,
                     textOrEmpty(root, "station_name"),
                     textOrEmpty(root, "organization"),
-                    textOrEmpty(root, "region")
+                    textOrEmpty(root, "region"),
+                    textOrEmpty(root, "track"),
+                    textOrEmpty(root, "locomotives"),
+                    textOrEmpty(root, "junction"),
+                    textOrEmpty(root, "safety_devices")
             );
         } catch (ObjectNotFoundException e) {
             throw new ResultFileNotFoundException(task.getId(), e);
